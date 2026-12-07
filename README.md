@@ -75,6 +75,22 @@ Key options: `--motion off|pyramid|refineNet|lk`, `--tone curve|new|off`,
 (for archives with duplicated NoiseProfile tags), `--gainmap`, `--esd4d`/`--post`
 binary overrides. `--help` lists everything.
 
+### Settings panel instead of the console
+
+Prefer clicking over typing flags? The kit ships a small local web panel
+(Russian UI, no extra packages):
+
+```bash
+.venv/bin/python replay_gui.py
+```
+
+Then open <http://localhost:8787> in the Windows browser. It lists burst
+archives found in the kit folder and in Downloads (both Windows and WSL),
+shows every option as a labeled control, streams the pipeline log live,
+previews the resulting JPG and prints the exact equivalent CLI command for
+each run - handy as a `--help` cheat sheet. One run at a time; the results
+stay in the output folder as usual.
+
 ## Known differences vs. the phone
 
 - Frame selection is skipped: `f00` is always the reference (archives contain
@@ -93,6 +109,27 @@ The PhotonCamera checkout is a plain pinned clone — edit the C++ under
 `cmake --build build/esd4d --target esd4d_burst post_replay`, re-run. To make
 your changes public, fork PhotonCamera, push your branch and update
 `PHOTON_SHA` in `install_wsl.sh` and `.github/workflows/build.yml`.
+
+## Updating to a newer PhotonCamera
+
+The kit pins the upstream commit it was tested with
+(`e6a3c22…` at the time of writing). When the app's developer pushes
+pipeline changes:
+
+1. Find the commit you want: github.com/eszdman/PhotonCamera → Commits →
+   copy the **full** SHA (right-side "Copy" button on the commit).
+2. Try it without editing anything:
+   ```bash
+   PHOTON_SHA=<full-sha> ./install_wsl.sh
+   ```
+   The script re-checks out, rebuilds and re-runs the self-test (ncnn stays
+   cached, so this takes minutes, not the full half hour).
+3. If the self-test passes and your real bursts look right, pin it
+   permanently: edit the default `PHOTON_SHA` in `install_wsl.sh` **and** the
+   same variable in `.github/workflows/build.yml`, commit, push — CI then
+   verifies the update on a clean machine too.
+4. If the build breaks on the new commit, run plain `./install_wsl.sh` again:
+   it returns to the pinned default, you are never stuck.
 
 ## Continuous integration
 

@@ -4,6 +4,8 @@ deps/
 PhotonCamera/
 .venv/
 __pycache__/
+out/
+bursts/
 
 # Never commit real captures: burst archives and raws carry EXIF (device
 # serials, sometimes GPS). Use make_test_burst.py for shareable test data.

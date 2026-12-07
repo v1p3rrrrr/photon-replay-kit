@@ -7,8 +7,13 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-PHOTON_SHA=e6a3c22600b7233ae1bae2a4a549bbc45d7be48d   # PhotonCamera, tested
-NCNN_SHA=66836942c4818fc3e13223d329dd9b4642604486     # Tencent/ncnn, CPU build
+# Pinned upstream commits. Override for one run to try a newer PhotonCamera:
+#   PHOTON_SHA=<full-sha> ./install_wsl.sh
+# (re-runnning is safe: it re-checkouts and rebuilds; ncnn stays cached).
+# To pin a new version permanently, edit the default value AND the same
+# variable in .github/workflows/build.yml, then commit.
+PHOTON_SHA="${PHOTON_SHA:-e6a3c22600b7233ae1bae2a4a549bbc45d7be48d}"   # PhotonCamera, tested
+NCNN_SHA="${NCNN_SHA:-66836942c4818fc3e13223d329dd9b4642604486}"       # Tencent/ncnn, CPU build
 
 echo "== [1/5] System packages =="
 if ! grep -qi microsoft /proc/version 2>/dev/null; then
