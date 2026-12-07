@@ -50,7 +50,7 @@ jobs:
         run: |
           pip install --user numpy tifffile pillow
           python3 make_test_burst.py /tmp/test_burst.zip --width 320 --height 240 --frames 4
-          python3 replay_burst.py /tmp/test_burst.zip -o /tmp --build build/esd4d
+          python3 replay_burst.py /tmp/test_burst.zip -o /tmp --build "$GITHUB_WORKSPACE/build/esd4d"
 
       - uses: actions/upload-artifact@v4
         with:
