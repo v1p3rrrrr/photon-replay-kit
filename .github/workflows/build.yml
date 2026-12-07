@@ -44,7 +44,7 @@ jobs:
           cmake -S PhotonCamera/app/src/main/cpp/esd4d -B build/esd4d \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-          cmake --build build/esd4d --target esd4d_burst post_replay -j"$(nproc)"
+          cmake --build build/esd4d --target esd4d_burst post_replay --verbose --parallel 1
 
       - name: End-to-end synthetic test
         run: |
