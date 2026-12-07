@@ -1,0 +1,61 @@
+name: build-binaries
+# Builds the two desktop replay tools from the pinned PhotonCamera commit and
+# attaches them to the run. On a public repository GitHub Actions minutes are
+# free and unlimited - no signup beyond your normal GitHub account.
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+env:
+  PHOTON_SHA: e6a3c22600b7233ae1bae2a4a549bbc45d7be48d
+  NCNN_SHA: 66836942c4818fc3e13223d329dd9b4642604486
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build git clang \
+            glslc glslang-tools spirv-tools libvulkan-dev mesa-vulkan-drivers \
+            libomp-18-dev
+
+      - name: Clone PhotonCamera (pinned)
+        run: |
+          git clone --filter=blob:none https://github.com/eszdman/PhotonCamera
+          git -C PhotonCamera checkout "$PHOTON_SHA"
+
+      - name: Build ncnn (CPU)
+        run: |
+          git clone --filter=blob:none https://github.com/Tencent/ncnn deps/ncnn-src
+          git -C deps/ncnn-src checkout "$NCNN_SHA"
+          cmake -S deps/ncnn-src -B deps/ncnn-src/build -DCMAKE_BUILD_TYPE=Release \
+            -DNCNN_VULKAN=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF \
+            -DNCNN_BUILD_BENCHMARK=OFF
+          cmake --build deps/ncnn-src/build -j"$(nproc)"
+          sudo cmake --install deps/ncnn-src/build --prefix /usr/local
+
+      - name: Build replay tools
+        run: |
+          cmake -S PhotonCamera/app/src/main/cpp/esd4d -B build/esd4d \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          cmake --build build/esd4d --target esd4d_burst post_replay -j"$(nproc)"
+
+      - name: End-to-end synthetic test
+        run: |
+          pip install --user numpy tifffile pillow
+          python3 make_test_burst.py /tmp/test_burst.zip --width 320 --height 240 --frames 4
+          python3 replay_burst.py /tmp/test_burst.zip -o /tmp --build build/esd4d
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: photon-replay-binaries-linux-x64
+          path: |
+            build/esd4d/esd4d_burst
+            build/esd4d/postpipeline/post_replay
+          if-no-files-found: error

@@ -1,0 +1,15 @@
+# Build products and dependencies
+build/
+deps/
+PhotonCamera/
+.venv/
+__pycache__/
+
+# Never commit real captures: burst archives and raws carry EXIF (device
+# serials, sometimes GPS). Use make_test_burst.py for shareable test data.
+*.zip
+*.dng
+*_replay.jpg
+*_gain.png
+*_report.json
+*_work/

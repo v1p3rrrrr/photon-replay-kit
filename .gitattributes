@@ -1,0 +1,5 @@
+# This project runs on Linux / WSL2, so keep LF line endings everywhere.
+# Without this file Git for Windows (core.autocrlf=true) would check out
+# install_wsl.sh with CRLF and bash inside WSL would fail on every line:
+#   $'\r': command not found
+* text=auto eol=lf

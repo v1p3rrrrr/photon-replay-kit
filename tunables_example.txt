@@ -1,0 +1,16 @@
+# esd4d tunable overrides, one key=value per line.
+# Full list of accepted keys: PhotonCamera/app/src/main/cpp/esd4d/Tunables.hpp
+# Usage: replay_burst.py burst.zip --tunables tunables_example.txt
+# Everything not listed keeps its compiled-in default.
+
+# Multiplier applied to the adaptive noise estimate (higher = more denoising).
+noiseMpy=1.25
+
+# Robustness of CFA-domain residual weighting during merge.
+cfaResidualRobustness=false
+
+# Sampling used when warping aligned frames: nearest | bilinear | ...
+halideMergeSampling=nearest
+
+# Hot pixel detector threshold (sites above this count are repaired).
+MAX_REASONABLE_HOTPIXELS=1600
