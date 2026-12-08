@@ -28,6 +28,9 @@ jobs:
         run: |
           git clone --filter=blob:none https://github.com/eszdman/PhotonCamera
           git -C PhotonCamera checkout "$PHOTON_SHA"
+          # Desktop patch for post_replay: upstream hardcodes BGGR, which
+          # swaps red/blue in JPGs from RGGB sensors. Adds --cfa and --pref.
+          git -C PhotonCamera apply patches/post_replay_args.patch
 
       - name: Build ncnn (CPU)
         run: |
@@ -41,10 +44,14 @@ jobs:
 
       - name: Build replay tools
         run: |
-          cmake -S PhotonCamera/app/src/main/cpp/esd4d -B build/esd4d \
+          # Ninja generator: with the default Makefiles generator the same
+          # .spv shader rule is emitted into several consumers' build.make and
+          # a parallel build races on it ("Generating warp_floor.spv" twice,
+          # rename fails). Ninja keeps a single rule per output file.
+          cmake -S PhotonCamera/app/src/main/cpp/esd4d -B build/esd4d -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-          cmake --build build/esd4d --target esd4d_burst post_replay -j"$(nproc)"
+          cmake --build build/esd4d --target esd4d_burst post_replay --parallel "$(nproc)"
 
       - name: End-to-end synthetic test
         run: |

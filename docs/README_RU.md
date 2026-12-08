@@ -109,10 +109,15 @@ Downloads (и Windows, и WSL), показывает каждую опцию о�
 
 ## 5. Доработка самого пайплайна
 
-`PhotonCamera/` — обычный клон с фиксированным коммитом. Правишь C++ в
-`PhotonCamera/app/src/main/cpp/`, пересобираешь
+`PhotonCamera/` — обычный клон с фиксированным коммитом, поверх которого
+накладывается один маленький патч `patches/post_replay_args.patch`
+(даёт `post_replay` флаги `--cfa`/`--pref`; без него upstream жёстко
+зашивает BGGR и у RGGB-сенсоров меняет местами красный и синий).
+Правишь C++ в `PhotonCamera/app/src/main/cpp/`, пересобираешь
 `cmake --build build/esd4d --target esd4d_burst post_replay`, прогоняешь
-заново. Чтобы опубликовать изменения — форкни PhotonCamera, запушь ветку и
+заново. Свои правки коммить или стэшь перед повторным запуском
+`install_wsl.sh` — он делает `checkout -f` и заново накатывает патч.
+Чтобы опубликовать изменения — форкни PhotonCamera, запушь ветку и
 поменяй `PHOTON_SHA` в `install_wsl.sh` и `.github/workflows/build.yml`.
 
 ## 6. Обновление стенда при апдейте PhotonCamera

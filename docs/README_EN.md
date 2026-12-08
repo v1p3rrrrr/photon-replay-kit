@@ -109,11 +109,15 @@ stay in the output folder as usual.
 
 ## Developing the pipeline itself
 
-The PhotonCamera checkout is a plain pinned clone — edit the C++ under
-`PhotonCamera/app/src/main/cpp/`, rebuild with
-`cmake --build build/esd4d --target esd4d_burst post_replay`, re-run. To make
-your changes public, fork PhotonCamera, push your branch and update
-`PHOTON_SHA` in `install_wsl.sh` and `.github/workflows/build.yml`.
+The PhotonCamera checkout is a plain pinned clone carrying one small patch,
+`patches/post_replay_args.patch` (gives `post_replay` the `--cfa`/`--pref`
+flags; upstream hardcodes BGGR, which swaps red/blue on RGGB sensors).
+Edit the C++ under `PhotonCamera/app/src/main/cpp/`, rebuild with
+`cmake --build build/esd4d --target esd4d_burst post_replay`, re-run.
+Commit or stash your PhotonCamera edits before re-running `install_wsl.sh`
+(it does a forced checkout and re-applies the patch). To make your changes
+public, fork PhotonCamera, push your branch and update `PHOTON_SHA` in
+`install_wsl.sh` and `.github/workflows/build.yml`.
 
 ## Updating to a newer PhotonCamera
 

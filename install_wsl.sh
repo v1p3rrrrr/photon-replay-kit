@@ -28,12 +28,17 @@ command -v cmake >/dev/null || { echo "cmake missing"; exit 1; }
 command -v glslc >/dev/null || { echo "glslc missing (package 'glslc')"; exit 1; }
 command -v spirv-val >/dev/null || { echo "spirv-tools missing"; exit 1; }
 
-echo "== [2/5] PhotonCamera sources (pinned) =="
+echo "== [2/5] PhotonCamera sources (pinned + desktop patch) =="
 if [ ! -d PhotonCamera/.git ]; then
   git clone https://github.com/eszdman/PhotonCamera
 fi
 git -C PhotonCamera fetch --all --quiet || true
-git -C PhotonCamera checkout -q "$PHOTON_SHA"
+# -f discards local edits (including the patch below), so re-runs are clean;
+# commit or stash your own PhotonCamera changes before re-running.
+git -C PhotonCamera checkout -q -f "$PHOTON_SHA"
+# Desktop patch for post_replay: upstream hardcodes the BGGR bayer pattern,
+# which swaps red/blue in JPGs from RGGB sensors. Adds --cfa and --pref.
+git -C PhotonCamera apply patches/post_replay_args.patch
 
 echo "== [3/5] ncnn (CPU) =="
 mkdir -p deps
@@ -49,10 +54,14 @@ if [ ! -f deps/ncnn/lib/libncnn.a ]; then
 fi
 
 echo "== [4/5] Pipeline tools (esd4d_burst + post_replay) =="
-cmake -S PhotonCamera/app/src/main/cpp/esd4d -B build/esd4d -DCMAKE_BUILD_TYPE=Release \
+# -G Ninja is not cosmetic: with the default Makefiles generator the same
+# .spv shader rule lands in several consumers' build.make files and a
+# parallel build races on it ("Generating warp_floor.spv" twice, rename
+# fails). Ninja keeps one rule per output, so parallelism is safe.
+cmake -S PhotonCamera/app/src/main/cpp/esd4d -B build/esd4d -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DCMAKE_PREFIX_PATH="$(pwd)/deps/ncnn"
-cmake --build build/esd4d --target esd4d_burst post_replay -j"$(nproc)"
+cmake --build build/esd4d --target esd4d_burst post_replay --parallel "$(nproc)"
 test -x build/esd4d/esd4d_burst && test -x build/esd4d/postpipeline/post_replay
 
 echo "== [5/5] Python + synthetic end-to-end test =="

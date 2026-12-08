@@ -20,14 +20,9 @@ if [ -n "$ARTIFACT" ] && command -v wslpath >/dev/null 2>&1; then
 fi
 
 echo "== [1/4] Binaries =="
-if [ ! -x build/esd4d/esd4d_burst ] || [ ! -x build/esd4d/postpipeline/post_replay ]; then
-  if [ -z "$ARTIFACT" ]; then
-    echo "Не найдено build/esd4d/esd4d_burst."
-    echo "Скачай готовые бинарники: GitHub -> Actions -> зелёный запуск build-binaries"
-    echo "-> Artifacts -> photon-replay-binaries-linux-x64 (zip), затем запусти:"
-    echo "  ./setup_quick.sh /mnt/c/Users/<имя>/Downloads/photon-replay-binaries-linux-x64.zip"
-    exit 1
-  fi
+if [ -n "$ARTIFACT" ]; then
+  # An explicitly given artifact always (re)installs the binaries - use this
+  # to refresh them after a kit update.
   if [ ! -f "$ARTIFACT" ]; then
     echo "Файл не найден: $ARTIFACT"
     exit 1
@@ -40,6 +35,12 @@ if [ ! -x build/esd4d/esd4d_burst ] || [ ! -x build/esd4d/postpipeline/post_repl
   install -Dm755 "$e_burst" build/esd4d/esd4d_burst
   install -Dm755 "$e_post" build/esd4d/postpipeline/post_replay
   rm -rf "$tmp"
+elif [ ! -x build/esd4d/esd4d_burst ] || [ ! -x build/esd4d/postpipeline/post_replay ]; then
+  echo "Не найдено build/esd4d/esd4d_burst."
+  echo "Скачай готовые бинарники: GitHub -> Actions -> зелёный запуск build-binaries"
+  echo "-> Artifacts -> photon-replay-binaries-linux-x64 (zip), затем запусти:"
+  echo "  ./setup_quick.sh /mnt/c/Users/<имя>/Downloads/photon-replay-binaries-linux-x64.zip"
+  exit 1
 fi
 echo "ок: build/esd4d/esd4d_burst, postpipeline/post_replay"
 
