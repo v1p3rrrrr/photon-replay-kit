@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# One-shot installer for the PhotonCamera desktop replay kit (Ubuntu/WSL2).
-# Builds the real native pipeline tools from the pinned PhotonCamera commit:
+# FULL LOCAL BUILD of the PhotonCamera desktop replay kit (Ubuntu/WSL2):
 #   build/esd4d/esd4d_burst              - Vulkan burst merge
 #   build/esd4d/postpipeline/post_replay - Vulkan post pipeline (JPG path)
-# and runs a synthetic end-to-end test to prove everything works.
+# For everyday use you do NOT need this script - grab the prebuilt binaries
+# from GitHub Actions (Artifacts) and run setup_quick.sh instead (~5 min).
+# This script is for developing the C++ pipeline, or when no artifact exists.
 set -euo pipefail
 cd "$(dirname "$0")"
 

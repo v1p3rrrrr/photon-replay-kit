@@ -8,22 +8,40 @@
 
 ## 1. Установка на Windows (через WSL2)
 
-Всё ставится внутрь WSL2 — на самой Windows меняется только WSL и расширение
-VS Code «WSL». Драйвер NVIDIA уже стоит, CUDA/Android Studio не нужны.
+Всё ставится внутрь WSL2 — на самой Windows меняется только WSL. Драйвер
+NVIDIA уже стоит, CUDA/Android Studio не нужны.
 
-1. PowerShell (от администратора): `wsl --install -d Ubuntu-24.04`, перезагрузка,
-   создать пользователя Ubuntu.
+### Быстрый путь (~10 минут, без компиляции)
+
+1. PowerShell (от администратора): `wsl --install -d Ubuntu-24.04`,
+   перезагрузка, создать пользователя Ubuntu.
 2. В Ubuntu:
    ```bash
    sudo apt-get install -y git
-   git clone <адрес-вашего-репо> photon-replay-kit   # или распаковать архив кита
+   git clone https://github.com/v1p3rrrrr/photon-replay-kit
    cd photon-replay-kit
-   ./install_wsl.sh
    ```
-3. Скрипт сам поставит ~10 apt-пакетов, склонирует PhotonCamera (фиксированный
-   коммит) и ncnn, соберёт `esd4d_burst` и `post_replay`, создаст `.venv` с
-   python-зависимостями и в конце прогонит синтетический тест
-   end-to-end (~25–40 минут всего).
+3. Скачай готовые бинарники: GitHub → этот репозиторий → **Actions** →
+   последний зелёный запуск **build-binaries** → внизу **Artifacts** →
+   `photon-replay-binaries-linux-x64` (zip). Если artifacts просрочились —
+   «Run workflow», минут через 10 появятся свежие.
+4. Там же в Ubuntu (путь к «Загрузкам» Windows, подставь своё имя):
+   ```bash
+   ./setup_quick.sh /mnt/c/Users/<имя>/Downloads/photon-replay-binaries-linux-x64.zip
+   ```
+   Скрипт поставит runtime-пакеты (Vulkan/lavapipe, libomp, python-venv),
+   распакует бинарники в `build/esd4d/` и прогонит синтетический тест.
+
+### Полная локальная сборка (для доработки C++-кода пайплайна)
+
+Нужна, только если хочешь править исходники PhotonCamera или у тебя нет
+доступа к artifacts:
+```bash
+./install_wsl.sh
+```
+Скрипт поставит ~10 apt-пакетов, склонирует PhotonCamera (фиксированный
+коммит) и ncnn, соберёт `esd4d_burst` и `post_replay`, создаст `.venv` и
+прогонит тот же end-to-end тест (~25–40 минут).
 
 Про видеокарту: драйвер NVIDIA в WSL2 отдаёт только CUDA, а пайплайн написан
 под Vulkan — поэтому расчёт идёт на программном устройстве lavapipe (CPU).

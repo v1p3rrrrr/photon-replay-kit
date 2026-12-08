@@ -67,8 +67,8 @@ def parse_args():
 
 
 def find_binaries(args):
-    esd = args.esd4d or args.build / "esd4d_burst"
-    post = args.post or args.build / "postpipeline" / "post_replay"
+    esd = (args.esd4d or args.build / "esd4d_burst").resolve()
+    post = (args.post or args.build / "postpipeline" / "post_replay").resolve()
     for b in (esd, post):
         if not b.is_file():
             fail(f"binary not found: {b}\nrun install_wsl.sh first, or pass --esd4d/--post")
@@ -217,7 +217,7 @@ def main():
     if args.merge_strength is not None:
         merge_cmd += ["--merge-strength", f"{args.merge_strength}"]
     if args.tunables:
-        merge_cmd += ["--tunables", args.tunables]
+        merge_cmd += ["--tunables", args.tunables.resolve()]
     if args.fixed_noise or args.noise:
         merge_cmd += ["--fixed-noise"]
     proc, merge_ms = run(merge_cmd, cwd=workdir)
