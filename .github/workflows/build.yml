@@ -34,7 +34,6 @@ jobs:
       - name: Clone PhotonCamera (pinned)
         run: |
           git clone --filter=blob:none https://github.com/eszdman/PhotonCamera
-          git -C PhotonCamera checkout "$PHOTON_SHA"
           # Desktop patch for post_replay: upstream hardcodes BGGR, which
           # swaps red/blue in JPGs from RGGB sensors. Adds --cfa and --pref.
           # IMPORTANT: the patch lives in THIS repo ($GITHUB_WORKSPACE), not
@@ -168,7 +167,6 @@ jobs:
           # never the patch itself, so only the kompute direction breaks.)
           git clone --filter=blob:none -c core.autocrlf=false \
             https://github.com/eszdman/PhotonCamera
-          git -C PhotonCamera checkout "$PHOTON_SHA"
           # Belt and braces: whatever config a future runner image ships,
           # the kompute patches must reach PatchKompute as pure LF.
           find PhotonCamera/app/src/main/cpp/esd4d/cmake -name 'kompute-*.patch' \

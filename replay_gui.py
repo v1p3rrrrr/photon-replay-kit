@@ -214,17 +214,7 @@ def parse_main_sliders_from_xml(prefs_xml, defaults_xml, strings_xml=""):
 
 
 def detect_photon_sha():
-    build_yml = KIT / ".github" / "workflows" / "build.yml"
-    if build_yml.is_file():
-        m = re.search(r"PHOTON_SHA:\s*([0-9a-fA-F]{7,40})", build_yml.read_text(encoding="utf-8", errors="ignore"))
-        if m:
-            return m.group(1)
-    install_sh = KIT / "install_wsl.sh"
-    if install_sh.is_file():
-        m = re.search(r'PHOTON_SHA:-([0-9a-fA-F]{7,40})', install_sh.read_text(encoding="utf-8", errors="ignore"))
-        if m:
-            return m.group(1)
-    return "main"
+    return "HEAD"
 
 
 def strip_cpp_comments(text):
