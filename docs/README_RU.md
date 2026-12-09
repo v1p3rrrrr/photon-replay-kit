@@ -73,13 +73,7 @@ python replay_burst.py C:\Users\<имя>\Downloads\IMG_xxx.zip -o out --build C:
   в ANSI-кодировке;
 - панель `replay_gui.py` тоже работает с обычным python для Windows.
 
-## 2. Как взять burst с телефона
-
-В настройках камеры включи сохранение burst-архива, сделай кадр, забери
-`<имя>.zip` из DCIM (`adb pull /sdcard/DCIM/Camera/<имя>.zip` или через
-проводник). Внутри — кадры `<имя>_f00.dng ... _fNN.dng` с полной калибровкой.
-
-## 3. Прогон и настройка
+## 2. Прогон и настройка
 
 ```bash
 .venv/bin/python replay_burst.py IMG_20261207_120000.zip -o out
