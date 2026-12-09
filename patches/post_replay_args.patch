@@ -1,5 +1,5 @@
 diff --git a/app/src/main/cpp/postpipeline/tools/replay.cpp b/app/src/main/cpp/postpipeline/tools/replay.cpp
-index 0f9c78b..a1b2c3d 100644
+index 0f9c78b..1f77a37 100644
 --- a/app/src/main/cpp/postpipeline/tools/replay.cpp
 +++ b/app/src/main/cpp/postpipeline/tools/replay.cpp
 @@ -27,7 +27,8 @@ int main(int argc, char** argv) try {
@@ -55,3 +55,4 @@ index 0f9c78b..a1b2c3d 100644
 +        linear.whitePoint = {whitePoint[0], whitePoint[1], whitePoint[2]};
          SdrImage gain;
          auto input = readImage<uint16_t>(argv[5], count);
+         using Clock = std::chrono::steady_clock;
