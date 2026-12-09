@@ -2,6 +2,13 @@ name: build-binaries
 # Builds the two desktop replay tools from the pinned PhotonCamera commit and
 # attaches them to the run. On a public repository GitHub Actions minutes are
 # free and unlimited - no signup beyond your normal GitHub account.
+#
+# linux   : the authoritative artifact (WSL2 route, documented in README).
+# windows : EXPERIMENTAL native .exe build (no WSL). The pipeline C++ is
+#           plain C++17/Vulkan with no POSIX-isms; the only source change
+#           needed is patches/windows_port.patch (find "python" on Windows).
+#           continue-on-error keeps a red windows job from failing the run
+#           while it is being validated - the linux artifact stays green.
 on:
   push:
     branches: [main, master]
@@ -72,4 +79,123 @@ jobs:
           path: |
             build/esd4d/esd4d_burst
             build/esd4d/postpipeline/post_replay
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    continue-on-error: true   # experimental; do not fail the whole run
+
+    env:
+      VULKAN_SDK_VERSION: 1.4.304.1   # PHOTON_SHA / NCNN_SHA are inherited from the workflow-level env
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Vulkan SDK (silent, pinned)
+        timeout-minutes: 15
+        run: |
+          # Documented unattended install (Qt Installer Framework CLI):
+          # https://vulkan.lunarg.com/doc/view/latest/windows/getting_started.html
+          curl -L -o vulkan-sdk.exe \
+            "https://sdk.lunarg.com/sdk/download/${VULKAN_SDK_VERSION}/windows/vulkan-sdk.exe"
+          ./vulkan-sdk.exe --accept-licenses --default-answer --confirm-command install
+          SDK_DIR=$(ls -d /c/VulkanSDK/*/ | head -n1)
+          [ -n "$SDK_DIR" ] || { echo "SDK install dir not found"; exit 1; }
+          SDK_DIR=${SDK_DIR%/}
+          echo "VULKAN_SDK=$(cygpath -w "$SDK_DIR")" >> "$GITHUB_ENV"
+          echo "$(cygpath -w "$SDK_DIR")\\Bin" >> "$GITHUB_PATH"
+          # Build-time tools the pipeline's CMake files look up by name.
+          for tool in glslc spirv-val spirv-dis; do
+            "$SDK_DIR/Bin/$tool.exe" --version >/dev/null 2>&1 \
+              || { echo "SDK is missing $tool.exe"; exit 1; }
+          done
+
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Clone PhotonCamera (pinned)
+        run: |
+          git clone --filter=blob:none https://github.com/eszdman/PhotonCamera
+          git -C PhotonCamera checkout "$PHOTON_SHA"
+          # Same desktop patch as linux, plus the Windows portability patch.
+          # The patches are copied INTO the clone first, so "git -C" resolves
+          # them no matter how absolute paths are spelled on the host.
+          cp patches/post_replay_args.patch patches/windows_port.patch PhotonCamera/
+          git -C PhotonCamera apply post_replay_args.patch
+          git -C PhotonCamera apply windows_port.patch
+
+      - name: Build ncnn (CPU, static CRT)
+        run: |
+          git clone --filter=blob:none https://github.com/Tencent/ncnn deps/ncnn-src
+          git -C deps/ncnn-src checkout "$NCNN_SHA"
+          # NCNN_BUILD_WITH_STATIC_CRT + MultiThreaded below = self-contained
+          # exes that do not need the VC++ redistributable on user machines.
+          cmake -S deps/ncnn-src -B deps/ncnn-src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DNCNN_VULKAN=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF \
+            -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_WITH_STATIC_CRT=ON
+          cmake --build deps/ncnn-src/build --parallel "$(nproc)"
+          cmake --install deps/ncnn-src/build --prefix "$(pwd)/deps/ncnn"
+
+      - name: Build replay tools
+        run: |
+          # Short build path on purpose: the post pipeline concatenates ~90
+          # generated shader ABI files into a single "cmake -E cat ... > file"
+          # rule, which ninja routes through cmd.exe (8191-char limit). From a
+          # workspace-length path that line overflows; from D:/b it is ~5.5k.
+          # (Same Ninja-vs-Makefiles shader-race reasoning as the linux job.)
+          cmake -S PhotonCamera/app/src/main/cpp/esd4d -B D:/b -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$(pwd)/deps/ncnn" \
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build D:/b --target esd4d_burst post_replay --parallel "$(nproc)"
+          test -f D:/b/esd4d_burst.exe && test -f D:/b/postpipeline/post_replay.exe
+
+      - name: End-to-end synthetic test (lavapipe software Vulkan)
+        # Runners have no GPU: the pipeline executes on mesa's lavapipe.
+        # Non-fatal on purpose - the artifacts are already built by now; a
+        # failure here is still visible in the job log.
+        timeout-minutes: 20
+        continue-on-error: true
+        env:
+          VK_ICD_FILENAMES: 'D:\mesa\x64\lvp_icd.x86_64.json'
+        run: |
+          python -m pip install --quiet numpy tifffile pillow
+          curl -L -o mesa.7z \
+            https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z
+          7z x -y mesa.7z -oD:/mesa >/dev/null
+          # The shipped ICD manifest points at a relative dll path; make it
+          # absolute so the Vulkan loader finds it from any working dir.
+          python - <<'EOF'
+          import json, pathlib
+          icd = pathlib.Path("D:/mesa/x64/lvp_icd.x86_64.json")
+          manifest = json.loads(icd.read_text())
+          manifest["ICD"]["library_path"] = str(pathlib.Path("D:/mesa/x64/vulkan_lvp.dll"))
+          icd.write_text(json.dumps(manifest))
+          EOF
+          python make_test_burst.py "$RUNNER_TEMP/test_burst.zip" --width 320 --height 240 --frames 4
+          python replay_burst.py "$RUNNER_TEMP/test_burst.zip" -o "$RUNNER_TEMP/out" --build D:/b
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p artifacts/postpipeline
+          cp D:/b/esd4d_burst.exe artifacts/
+          cp D:/b/postpipeline/post_replay.exe artifacts/postpipeline/
+          # The Vulkan loader ships with GPU drivers on real PCs; bundling it
+          # makes the zip work on machines without one. post_replay.exe sits
+          # in a subdirectory, so it needs its own copy next to it.
+          cp "$(cygpath -u "$VULKAN_SDK")/Bin/vulkan-1.dll" artifacts/
+          cp "$(cygpath -u "$VULKAN_SDK")/Bin/vulkan-1.dll" artifacts/postpipeline/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: photon-replay-binaries-windows-x64
+          path: |
+            artifacts/esd4d_burst.exe
+            artifacts/vulkan-1.dll
+            artifacts/postpipeline/post_replay.exe
+            artifacts/postpipeline/vulkan-1.dll
           if-no-files-found: error
