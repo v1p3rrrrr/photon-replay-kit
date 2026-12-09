@@ -43,15 +43,15 @@ index 0f9c78b..a1b2c3d 100644
              settings.display.rotationDegrees = std::stoi(value);
          else if (option == "--matrix") {
              std::istringstream input(value);
-@@ -75,7 +91,9 @@ int main(int argc, char** argv) try {
+@@ -75,8 +91,10 @@ int main(int argc, char** argv) try {
      std::vector<uint32_t> pixels;
      if (mode == "sdr" || mode == "gainmap") {
          // Deterministic camera parameters shared with PostPipelineReplayTest.
 -        settings.bayer.cfaPattern = 3;
+-        linear.whitePoint = {.51f, 1.f, .72f};
 +        if (cfaPattern < 0 || cfaPattern > 3)
 +            throw std::invalid_argument("--cfa expects 0..3");
 +        settings.bayer.cfaPattern = cfaPattern;
--        linear.whitePoint = {.51f, 1.f, .72f};
 +        linear.whitePoint = {whitePoint[0], whitePoint[1], whitePoint[2]};
          SdrImage gain;
          auto input = readImage<uint16_t>(argv[5], count);

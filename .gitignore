@@ -7,6 +7,7 @@ __pycache__/
 *.pyc
 
 # Папки сборки и бинарники
+presets/
 build/
 deps/
 PhotonCamera/
@@ -42,3 +43,4 @@ bursts/
 .idea/
 Thumbs.db
 "@, [System.Text.Encoding]::UTF8)
+presets/_last.json

@@ -44,7 +44,7 @@ def parse_args():
     p.add_argument("-o", "--out", type=Path, default=Path("."), help="output directory (default: cwd)")
     p.add_argument("--motion", default="pyramid", choices=["off", "pyramid", "refineNet", "lk"],
                    help="alignment method (default: pyramid; 'halide' needs a Halide build)")
-    p.add_argument("--merge-strength", type=float, default=-0.5, metavar="STOPS",
+    p.add_argument("--merge-strength", type=float, default=None, metavar="STOPS",
                    help="merge strength in stops (camera default -0.5)")
     p.add_argument("--tunables", type=Path, metavar="FILE",
                    help="key=value overrides for esd4d Tunables.hpp fields")
@@ -54,15 +54,17 @@ def parse_args():
                    help="override the noise model (raw DN units, single frame)")
     p.add_argument("--noise-profile-occurrence", type=int, default=None, metavar="N",
                    help="select among duplicate NoiseProfile tags (0 or 1)")
-    p.add_argument("--tone", default="new", choices=["curve", "new", "off"],
-                   help="tone pipeline for the JPG (default: new)")
+    p.add_argument("--tone", default=None, choices=["curve", "new", "off"],
+                   help="tone pipeline for the JPG (default: camera default 'curve')")
     p.add_argument("--rotation", type=int, default=None, choices=[0, 90, 180, 270], help="output rotation")
     p.add_argument("--cfa", type=int, default=None, choices=[0, 1, 2, 3],
                    help="override CFA pattern (0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR; default: from EXIF)")
     p.add_argument("--white", type=str, default=None,
-                   help="override white balance multipliers as r,g,b (default: from AsShotNeutral)")
+                   help="override white point (AsShotNeutral) as r,g,b")
     p.add_argument("--matrix", type=str, default=None,
-                   help="override 3x3 color matrix as 9 comma-separated floats (default: from ColorMatrix1)")
+                   help="override 3x3 color matrix (Camera->sRGB) as 9 comma-separated floats")
+    p.add_argument("--pref", action="append", default=[], metavar="KEY=VALUE",
+                   help="override a post_replay tunable preference (repeatable)")
     p.add_argument("--gainmap", action="store_true", help="also render the HDR gain map")
     p.add_argument("--keep-intermediate", action="store_true", help="keep unpacked frames and manifest")
     p.add_argument("--esd4d", type=Path, default=None, help="path to esd4d_burst")
@@ -124,6 +126,71 @@ def tag_values(page, code):
 def as_black_levels(value):
     vals = [float(v) for v in (value if isinstance(value, (list, tuple)) else [value])]
     return (vals * 4)[:4] if len(vals) == 1 else vals
+
+
+def parse_rationals(val):
+    if isinstance(val, (tuple, list)) and len(val) > 0 and isinstance(val[0], (tuple, list)):
+        return [float(a) / float(b) for a, b in val]
+    return [val[i * 2] / val[i * 2 + 1] for i in range(len(val) // 2)]
+
+
+def parse_neutral(page):
+    tag = page.tags.get(50728)  # AsShotNeutral
+    if not tag:
+        return None
+    floats = parse_rationals(tag.value)
+    if len(floats) == 4:
+        r, g, b = floats[0], (floats[1] + floats[2]) * 0.5, floats[3]
+    elif len(floats) >= 3:
+        r, g, b = floats[0], floats[1], floats[2]
+    else:
+        return None
+    if g <= 0:
+        return None
+    return np.array([r / g, 1.0, b / g], dtype=np.float64)
+
+
+def compute_color_matrix(page, neutral):
+    """Compute Camera_unbalanced -> sRGB matrix with baked-in AsShotNeutral (Bradford)."""
+    cmatrix_tag = page.tags.get(50721)  # ColorMatrix1
+    if not cmatrix_tag:
+        return None
+    cm1_vals = parse_rationals(cmatrix_tag.value)
+    if len(cm1_vals) < 9:
+        return None
+    cm1 = np.array(cm1_vals[:9], dtype=np.float64).reshape(3, 3)
+
+    calib_tag = page.tags.get(50723)  # CameraCalibration1
+    if calib_tag:
+        cc1_vals = parse_rationals(calib_tag.value)
+        if len(cc1_vals) >= 9:
+            cm1 = np.array(cc1_vals[:9], dtype=np.float64).reshape(3, 3) @ cm1
+
+    try:
+        inv_cm1 = np.linalg.inv(cm1)
+    except np.linalg.LinAlgError:
+        return None
+
+    XYZ_D65 = np.array([0.95047, 1.00000, 1.08883])
+    XYZ_TO_sRGB = np.array([
+        [ 3.2404542, -1.5371385, -0.4985314],
+        [-0.9692660,  1.8760108,  0.0415560],
+        [ 0.0556434, -0.2040259,  1.0572252]
+    ])
+    BRADFORD = np.array([
+        [ 0.8951000,  0.2664000, -0.1614000],
+        [-0.7502000,  1.7135000,  0.0367000],
+        [ 0.0389000, -0.0685000,  1.0296000]
+    ])
+
+    if neutral is not None and np.all(neutral > 0):
+        xyz_src = inv_cm1 @ neutral
+        adapt = np.linalg.inv(BRADFORD) @ np.diag((BRADFORD @ XYZ_D65) / (BRADFORD @ xyz_src)) @ BRADFORD
+        m_total = XYZ_TO_sRGB @ adapt @ inv_cm1
+    else:
+        m_total = XYZ_TO_sRGB @ inv_cm1
+
+    return ",".join(f"{x:.6f}" for x in m_total.flatten())
 
 
 def read_frame(path, occurrence):
@@ -281,7 +348,7 @@ def main():
     print(f"noise   : S={noise_s:.6g} O={noise_o:.6g} (single-frame, raw DN; "
           f"{'overridden' if args.noise else 'from EXIF NoiseProfile'})")
 
-    # 1. Запуск ESD4D burst merge (Vulkan)
+    # 1. ESD4D burst merge (Vulkan)
     manifest = [f"{w} {h} {cfa} {ref['white']:.0f} {ref['black'][0]:.4g} {ref['black'][1]:.4g} "
                 f"{ref['black'][2]:.4g} {ref['black'][3]:.4g} {noise_s:.9g} {noise_o:.9g} {args.motion}"]
     for f in frames:
@@ -310,33 +377,14 @@ def main():
     m32 = merged.astype(np.float32)
     print(f"merged  : range [{m32.min():.4f}, {m32.max():.4f}], mean {m32.mean():.4f}")
 
-    # 2. Извлечение ColorMatrix1 из DNG
-    matrix_csv = None
-    if args.matrix:
-        matrix_csv = args.matrix
-    else:
-        with tifffile.TiffFile(ref["path"]) as tf:
-            cmatrix_tag = tf.pages[0].tags.get(50721)
-            if cmatrix_tag:
-                vals = cmatrix_tag.value
-                m_floats = [vals[i * 2] / vals[i * 2 + 1] for i in range(9)]
-                matrix_csv = ",".join(f"{x:.6f}" for x in m_floats)
+    # 2. Извлечение калибровки цвета (AsShotNeutral и Camera->sRGB) из DNG
+    with tifffile.TiffFile(ref["path"]) as tf:
+        page = tf.pages[0]
+        neutral = parse_neutral(page)
+        white_csv = args.white or (f"{neutral[0]:.6f},1.000000,{neutral[2]:.6f}" if neutral is not None else None)
+        matrix_csv = args.matrix or compute_color_matrix(page, neutral)
 
-    # 3. Извлечение AsShotNeutral (баланс белого сенсора) из DNG
-    white_csv = None
-    if args.white:
-        white_csv = args.white
-    else:
-        with tifffile.TiffFile(ref["path"]) as tf:
-            neutral_tag = tf.pages[0].tags.get(50728)
-            if neutral_tag:
-                n = neutral_tag.value
-                wb_r = n[1] / n[0]
-                wb_g = n[3] / n[2]
-                wb_b = n[5] / n[4]
-                white_csv = f"{wb_r / wb_g:.6f},1.000000,{wb_b / wb_g:.6f}"
-
-    # 4. Запуск нативного post_replay (Vulkan: AMaZE demosaic, SmartNR, tone pipeline)
+    # 3. Нативный запуск post_replay (Vulkan: AMaZE demosaic, SmartNR, tone pipeline)
     post_s, post_o = (args.noise if args.noise else (noise_s / len(frames), noise_o / len(frames)))
     post_cmd = [post, "sdr", w, h, 16, "merged.f16", "out.rgba8", f"{post_s:.9g}", f"{post_o:.9g}",
                 "--cfa", cfa, "--pipeline-cache", cache]
@@ -348,11 +396,13 @@ def main():
         post_cmd += ["--tone", args.tone]
     if args.rotation is not None:
         post_cmd += ["--rotation", args.rotation]
+    for pref in args.pref:                
+        post_cmd += ["--pref", pref]   
 
     proc, post_ms = run(post_cmd, cwd=workdir)
     print(f"post    : {proc.stdout.strip()}")
 
-    # 5. Сохранение DNG и JPG
+    # 4. Сохранение DNG и JPG
     dng_path = args.out / f"{stem}_replay.dng"
     jpg_path = args.out / f"{stem}_replay.jpg"
     write_dng(dng_path, np.rint(np.clip(m32, 0, 1) * 65535).astype("<u2").reshape(h, w),
@@ -362,6 +412,7 @@ def main():
     if args.gainmap:
         gain_cmd = [post, "gainmap", w, h, 16, "merged.f16", "gain.rgba8", f"{post_s:.9g}",
                     f"{post_o:.9g}", "--cfa", cfa, "--pipeline-cache", cache]
+        for pref in args.pref: gain_cmd += ["--pref", pref]
         if white_csv:
             gain_cmd += ["--white", white_csv]
         if matrix_csv:
