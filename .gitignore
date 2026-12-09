@@ -1,3 +1,4 @@
+[System.IO.File]::WriteAllText("$PWD\.gitignore", @"
 # Виртуальные окружения Python
 .venv/
 venv/
@@ -5,7 +6,7 @@ env/
 __pycache__/
 *.pyc
 
-# Папки сборки и скомпилированные бинарники
+# Папки сборки и бинарники
 build/
 deps/
 PhotonCamera/
@@ -18,7 +19,14 @@ out/
 *_work/
 pipeline-cache/
 
-# Бёрсты, исходные фото и сырые файлы
+# Сгенерированные реплеи, отчеты и любые картинки в корне
+*_replay.*
+*_report.json
+*.jpg
+*.jpeg
+*.png
+
+# Бёрсты, архивы и сырые форматы
 burst/
 bursts/
 *_burst/
@@ -29,7 +37,8 @@ bursts/
 *.rgba8
 *.raw
 
-# Настройки редакторов
+# Служебные файлы
 .vscode/
 .idea/
 Thumbs.db
+"@, [System.Text.Encoding]::UTF8)
