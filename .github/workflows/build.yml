@@ -87,6 +87,13 @@ jobs:
 
     env:
       VULKAN_SDK_VERSION: 1.4.304.1   # PHOTON_SHA / NCNN_SHA are inherited from the workflow-level env
+      # The post-pipeline codegen (generate_settings_layout.py) runs clang++ on
+      # PostPipeline.hpp, which pulls in the runner's MSVC STL headers. STL 14.5x
+      # hard-rejects clang < 22 ("error STL1000: ... expected Clang 22 or newer"),
+      # and the image's standalone C:/Program Files/LLVM is older than that.
+      # This pin is a full official distribution; bump it when a newer runner
+      # STL starts demanding a newer clang.
+      LLVM_VERSION: 23.1.7
 
     defaults:
       run:
@@ -117,10 +124,51 @@ jobs:
       - name: Setup MSVC environment
         uses: ilammy/msvc-dev-cmd@v1
 
+      - name: Install LLVM for the AST codegen (MSVC STL version gate)
+        # See the LLVM_VERSION comment above. Extracted to C:/ (~4 GB unpacked)
+        # because C:/clang+llvm-... is short enough for every command line and
+        # the C: drive has the space. cmake -E tar uses libarchive and reads
+        # .tar.xz without needing xz on PATH.
+        timeout-minutes: 20
+        run: |
+          curl -L -o /c/llvm.tar.xz "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/clang+llvm-${LLVM_VERSION}-x86_64-pc-windows-msvc.tar.xz"
+          cd /c || exit 1
+          cmake -E tar xf llvm.tar.xz
+          rm -f /c/llvm.tar.xz
+          LLVM_DIR="C:/clang+llvm-${LLVM_VERSION}-x86_64-pc-windows-msvc"
+          test -x "$LLVM_DIR/bin/clang++.exe" \
+            || { echo "clang++.exe not found after extraction"; exit 1; }
+          "$LLVM_DIR/bin/clang++.exe" --version
+          # Deliberately NOT prepended to GITHUB_PATH: once clang++.exe sits on
+          # PATH ahead of cl.exe, CMake's Ninja compiler detection promotes it
+          # to the PROJECT compiler and the whole tree switches from MSVC to
+          # GNU-driver clang. kompute then takes its non-MSVC-only
+          # "-Wall -Wextra -Wpedantic -Werror" branch (see its CMakeLists:
+          # `if(MSVC) else() ... endif()`) and dies on the UCRT deprecation of
+          # std::getenv in Manager.cpp. The AST codegen gets this clang through
+          # the explicit -DESD4D_CLANG in the build step instead (find_program
+          # honours a preset cache entry, PATH is not consulted at all).
+          echo "ESD4D_LLVM_DIR=$LLVM_DIR" >> "$GITHUB_ENV"
+
       - name: Clone PhotonCamera (pinned)
         run: |
-          git clone --filter=blob:none https://github.com/eszdman/PhotonCamera
+          # Git for Windows on the runner ships with core.autocrlf=true: a
+          # plain clone checks every text file out with CRLF (upstream has no
+          # .gitattributes). That kills esd4d's PatchKompute step, which runs
+          # "git apply" with the kompute-*.patch files from this clone against
+          # the pristine LF kompute tarball that FetchContent extracts - CRLF
+          # context lines cannot match LF sources ("patch does not apply" on
+          # every file of the first patch). Keep the checkout byte-identical
+          # to the linux job. (This repo's own patches keep working either
+          # way: with autocrlf on, git apply normalizes the CRLF *target* but
+          # never the patch itself, so only the kompute direction breaks.)
+          git clone --filter=blob:none -c core.autocrlf=false \
+            https://github.com/eszdman/PhotonCamera
           git -C PhotonCamera checkout "$PHOTON_SHA"
+          # Belt and braces: whatever config a future runner image ships,
+          # the kompute patches must reach PatchKompute as pure LF.
+          find PhotonCamera/app/src/main/cpp/esd4d/cmake -name 'kompute-*.patch' \
+            -exec sed -i 's/\r$//' {} +
           # Same desktop patch as linux, plus the Windows portability patch.
           # The patches are copied INTO the clone first, so "git -C" resolves
           # them no matter how absolute paths are spelled on the host.
@@ -130,11 +178,18 @@ jobs:
 
       - name: Build ncnn (CPU, static CRT)
         run: |
-          git clone --filter=blob:none https://github.com/Tencent/ncnn deps/ncnn-src
+          # Same LF discipline as the PhotonCamera clone above (ncnn compiles
+          # fine with CRLF too; this is about staying byte-identical to the
+          # linux job).
+          git clone --filter=blob:none -c core.autocrlf=false \
+            https://github.com/Tencent/ncnn deps/ncnn-src
           git -C deps/ncnn-src checkout "$NCNN_SHA"
           # NCNN_BUILD_WITH_STATIC_CRT + MultiThreaded below = self-contained
           # exes that do not need the VC++ redistributable on user machines.
+          # Pin MSVC explicitly: any clang++ that ever lands on PATH would
+          # otherwise silently take over the compiler detection.
           cmake -S deps/ncnn-src -B deps/ncnn-src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl \
             -DNCNN_VULKAN=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF \
             -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_WITH_STATIC_CRT=ON
           cmake --build deps/ncnn-src/build --parallel "$(nproc)"
@@ -147,10 +202,15 @@ jobs:
           # rule, which ninja routes through cmd.exe (8191-char limit). From a
           # workspace-length path that line overflows; from D:/b it is ~5.5k.
           # (Same Ninja-vs-Makefiles shader-race reasoning as the linux job.)
+          # Compilers are pinned to cl on purpose: this build must stay MSVC
+          # (kompute compiles warning-free under it); the LLVM step's clang is
+          # for the AST codegen only, via ESD4D_CLANG below.
           cmake -S PhotonCamera/app/src/main/cpp/esd4d -B D:/b -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl \
             -DCMAKE_PREFIX_PATH="$(pwd)/deps/ncnn" \
-            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded \
+            -DESD4D_CLANG:FILEPATH="$ESD4D_LLVM_DIR/bin/clang++.exe"
           cmake --build D:/b --target esd4d_burst post_replay --parallel "$(nproc)"
           test -f D:/b/esd4d_burst.exe && test -f D:/b/postpipeline/post_replay.exe
 
@@ -161,7 +221,15 @@ jobs:
         timeout-minutes: 20
         continue-on-error: true
         env:
+          # Belt and braces: only consulted when the process runs with a
+          # NON-elevated token - see the reg add below for why the registry
+          # is the mechanism that actually works on GitHub runners.
           VK_ICD_FILENAMES: 'D:\mesa\x64\lvp_icd.x86_64.json'
+          # Loader diagnostics. This one is read via plain getenv (not the
+          # secure variant), so unlike VK_ICD_FILENAMES it still works under
+          # the elevated runner token and tells us exactly what the loader
+          # sees if anything goes wrong.
+          VK_LOADER_DEBUG: 'error,warn,info,driver'
         run: |
           python -m pip install --quiet numpy tifffile pillow
           curl -L -o mesa.7z \
@@ -176,6 +244,22 @@ jobs:
           manifest["ICD"]["library_path"] = str(pathlib.Path("D:/mesa/x64/vulkan_lvp.dll"))
           icd.write_text(json.dumps(manifest))
           EOF
+          # GitHub's Windows runners execute every step with an elevated
+          # (High integrity) token. The Vulkan loader deliberately IGNORES
+          # VK_ICD_FILENAMES / VK_DRIVER_FILES for such processes (see
+          # loader_secure_getenv in the Vulkan-Loader sources: "Loader is
+          # running with elevated permissions. Environment variable %s will
+          # be ignored") - with no GPU on the runner that leaves zero ICDs
+          # and vkCreateInstance dies with ErrorIncompatibleDriver, exactly
+          # what the first windows runs showed. Register the ICD manifest in
+          # the machine-wide registry instead - the same mechanism real
+          # Windows machines use for GPU drivers, and what GitHub's Vulkan
+          # CI actions do for lavapipe. MSYS_NO_PATHCONV stops Git-bash from
+          # rewriting the /v /t /d /f switches into filesystem paths.
+          MSYS_NO_PATHCONV=1 reg add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' \
+            /v 'D:\mesa\x64\lvp_icd.x86_64.json' /t REG_DWORD /d 0 /f
+          # Independent verdict on whether the loader now sees lavapipe.
+          vulkaninfo --summary 2>&1 | head -40 || true
           python make_test_burst.py "$RUNNER_TEMP/test_burst.zip" --width 320 --height 240 --frames 4
           python replay_burst.py "$RUNNER_TEMP/test_burst.zip" -o "$RUNNER_TEMP/out" --build D:/b
 
@@ -184,11 +268,22 @@ jobs:
           mkdir -p artifacts/postpipeline
           cp D:/b/esd4d_burst.exe artifacts/
           cp D:/b/postpipeline/post_replay.exe artifacts/postpipeline/
-          # The Vulkan loader ships with GPU drivers on real PCs; bundling it
-          # makes the zip work on machines without one. post_replay.exe sits
-          # in a subdirectory, so it needs its own copy next to it.
-          cp "$(cygpath -u "$VULKAN_SDK")/Bin/vulkan-1.dll" artifacts/
-          cp "$(cygpath -u "$VULKAN_SDK")/Bin/vulkan-1.dll" artifacts/postpipeline/
+          # Bundle the redistributable Vulkan loader so the zip also works on
+          # machines without a GPU driver (those have no System32
+          # vulkan-1.dll). Recent SDKs no longer keep the dll inside Bin/ -
+          # the installer deploys the runtime system-wide (that system copy
+          # is what the e2e step ran on) - so look in the usual places and
+          # take the first hit.
+          LOADER=""
+          for c in "$(cygpath -u "$VULKAN_SDK")/Bin/vulkan-1.dll" \
+                    "$(cygpath -u "$VULKAN_SDK")/Runtime/x64/vulkan-1.dll" \
+                    /c/Windows/System32/vulkan-1.dll; do
+            [ -f "$c" ] && LOADER="$c" && break
+          done
+          [ -n "$LOADER" ] || { echo "vulkan-1.dll not found (SDK Bin/, SDK Runtime/x64/, System32)"; exit 1; }
+          echo "bundling Vulkan loader: $LOADER"
+          cp "$LOADER" artifacts/
+          cp "$LOADER" artifacts/postpipeline/
 
       - uses: actions/upload-artifact@v4
         with:

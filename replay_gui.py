@@ -44,7 +44,11 @@ def build_argv(form):
     """Mirror replay_burst.py's argparse; returns (argv, out_dir, stem)."""
     burst = (form.get("burst") or "").strip()
     if not burst:
-        raise UserError("burst не выбран: укажите путь или выберите из найденных")
+        default_dir = KIT / "burst"
+        if default_dir.exists():
+            burst = str(default_dir)
+        else:
+            raise UserError("burst не выбран: укажите путь или выберите из найденных")
     burst = os.path.expanduser(burst)
     burst_p = Path(burst)
     if not burst_p.exists():
@@ -120,8 +124,12 @@ def result_files(out_dir, stem):
 # ------------------------------------------------------------- burst scan --
 
 def scan_roots():
-    roots = [("папка кита", KIT), ("папка кита/bursts", KIT / "bursts"),
-             ("Downloads (WSL)", Path.home() / "Downloads")]
+    roots = [
+        ("папка burst", KIT / "burst"),
+        ("папка кита", KIT),
+        ("папка кита/bursts", KIT / "bursts"),
+        ("Downloads (WSL)", Path.home() / "Downloads"),
+    ]
     try:
         for user_dir in sorted(Path("/mnt/c/Users").glob("*")):
             dl = user_dir / "Downloads"
@@ -135,18 +143,19 @@ def scan_roots():
 def find_bursts():
     found, seen = [], set()
     for label, root in scan_roots():
-        try:
-            zips = sorted(root.glob("*.zip"),
-                          key=lambda p: p.stat().st_mtime, reverse=True)
-        except OSError:
+        if not root.is_dir():
             continue
+        # 1. Поиск zip-архивов
+        try:
+            zips = sorted(root.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+        except OSError:
+            zips = []
         for p in zips[:30]:
             if p in seen:
                 continue
             try:
                 with zipfile.ZipFile(p) as zf:
-                    frames = sum(1 for n in zf.namelist()
-                                 if re.search(r"_f\d\d\.dng$", n, re.I))
+                    frames = sum(1 for n in zf.namelist() if re.search(r"_f\d\d\.dng$", n, re.I))
                 if frames < 2:
                     continue
                 seen.add(p)
@@ -154,8 +163,21 @@ def find_bursts():
                               "mb": round(p.stat().st_size / 1e6, 1), "where": label})
             except (OSError, zipfile.BadZipFile, KeyError):
                 continue
-            if len(found) >= 40:
-                return found
+
+        # 2. Поиск папок с кадрами напрямую (включая саму root и её подпапки)
+        candidates = [root] + [d for d in root.iterdir() if d.is_dir()]
+        for folder in candidates:
+            if folder in seen:
+                continue
+            frames = list(folder.glob("*_f[0-9][0-9].dng"))
+            if len(frames) >= 2:
+                seen.add(folder)
+                size_mb = sum(f.stat().st_size for f in frames) / 1e6
+                found.append({"path": str(folder), "name": folder.name, "frames": len(frames),
+                              "mb": round(size_mb, 1), "where": label})
+
+        if len(found) >= 40:
+            return found
     return found
 
 
@@ -168,8 +190,12 @@ def start_run(form):
         state.update(running=True, cmd=shlex.join(argv), log=[], code=None,
                      out=str(out_dir), stem=stem, started=time.time(), finished=None)
         try:
+            env = os.environ.copy()
+            env["PYTHONIOENCODING"] = "utf-8"
             proc = subprocess.Popen(argv, cwd=KIT, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, text=True, bufsize=1)
+                                    stderr=subprocess.STDOUT, text=True, 
+                                    encoding="utf-8", errors="replace", 
+                                    env=env, bufsize=1)
             for line in proc.stdout:
                 state["log"].append(line)
                 if len(state["log"]) > 4000:
@@ -403,6 +429,9 @@ async function poll() {
   try { s = await (await fetch('/api/status')).json(); }
   catch (e) { setTimeout(poll, 1500); return; }
   document.getElementById('log').textContent = s.log || '(пусто)';
+  const logEl = document.getElementById('log');
+  logEl.textContent = s.log || '(пусто)';
+  logEl.scrollTop = logEl.scrollHeight;
   const st = document.getElementById('status');
   if (s.running) {
     st.textContent = 'Идёт обработка… ' + s.elapsed_s + ' с';

@@ -1,17 +1,35 @@
-# Build products and dependencies
+# Виртуальные окружения Python
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+
+# Папки сборки и скомпилированные бинарники
 build/
 deps/
 PhotonCamera/
-.venv/
-__pycache__/
-out/
-bursts/
+artifacts/
+*.exe
+*.dll
 
-# Never commit real captures: burst archives and raws carry EXIF (device
-# serials, sometimes GPS). Use make_test_burst.py for shareable test data.
+# Папки с результатами и промежуточными данными
+out/
+*_work/
+pipeline-cache/
+
+# Бёрсты, исходные фото и сырые файлы
+burst/
+bursts/
+*_burst/
 *.zip
 *.dng
-*_replay.jpg
-*_gain.png
-*_report.json
-*_work/
+*.u16
+*.f16
+*.rgba8
+*.raw
+
+# Настройки редакторов
+.vscode/
+.idea/
+Thumbs.db
