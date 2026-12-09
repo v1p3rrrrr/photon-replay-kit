@@ -66,12 +66,22 @@ def parse_args():
     return p.parse_args()
 
 
+def resolve_binary(path):
+    """Native Windows builds are .exe; fall back to that suffix if needed."""
+    if path.is_file():
+        return path
+    exe = path.with_suffix(".exe")
+    return exe if exe.is_file() else path
+
+
 def find_binaries(args):
     esd = (args.esd4d or args.build / "esd4d_burst").resolve()
     post = (args.post or args.build / "postpipeline" / "post_replay").resolve()
+    esd, post = resolve_binary(esd), resolve_binary(post)
     for b in (esd, post):
         if not b.is_file():
-            fail(f"binary not found: {b}\nrun install_wsl.sh first, or pass --esd4d/--post")
+            fail(f"binary not found: {b}\nbuild locally (install_wsl.sh) or unpack a GitHub Actions "
+                 f"artifact and pass --build/--esd4d/--post")
     return esd, post
 
 
@@ -135,7 +145,9 @@ def read_frame(path, occurrence):
 
 def run(cmd, **kw):
     t0 = time.time()
-    proc = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, **kw)
+    # errors=replace: the Windows console codepage may mangle tool output.
+    proc = subprocess.run([str(c) for c in cmd], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", **kw)
     dt = (time.time() - t0) * 1000
     if proc.returncode:
         sys.stderr.write(proc.stderr[-4000:])

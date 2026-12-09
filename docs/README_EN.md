@@ -48,6 +48,30 @@ The installer ends with a synthetic end-to-end test; when it prints
 > slower wall clock — expect minutes per full-resolution burst on a typical
 > CPU. Post-processing can be re-run on an existing merge in seconds.
 
+### Native Windows without WSL (experimental)
+
+The CI also produces `photon-replay-binaries-windows-x64` — native
+`esd4d_burst.exe` and `post_replay.exe` built with MSVC (statically linked
+CRT, so no VC++ redistributable is needed; a `vulkan-1.dll` copy ships next
+to each exe). The Windows job is marked `continue-on-error`: the WSL
+artifact stays the primary, fully validated route, and a red Windows job
+does not fail the workflow.
+
+Usage: install Python 3 for Windows (python.org, tick "Add to PATH"), then
+from the kit folder in a regular console:
+
+```bat
+python -m pip install numpy tifffile pillow
+python replay_burst.py C:\Users\<you>\Downloads\IMG_xxx.zip -o out --build C:\path\to\photon-replay-binaries-windows-x64
+```
+
+Caveats:
+- a Vulkan-capable GPU/driver is needed (any iGPU from ~2017 on); without
+  one it only runs on mesa's lavapipe software device;
+- keep paths ASCII — non-ASCII paths (e.g. a Cyrillic user name) can break
+  the native exes, which receive ANSI-encoded command lines;
+- the `replay_gui.py` panel also works with plain Windows Python.
+
 ## Getting a burst from the phone
 
 In PhotonCamera settings enable burst archive saving, take a shot, pull the
@@ -109,9 +133,11 @@ stay in the output folder as usual.
 
 ## Developing the pipeline itself
 
-The PhotonCamera checkout is a plain pinned clone carrying one small patch,
+The PhotonCamera checkout is a plain pinned clone carrying two small patches:
 `patches/post_replay_args.patch` (gives `post_replay` the `--cfa`/`--pref`
-flags; upstream hardcodes BGGR, which swaps red/blue on RGGB sensors).
+flags; upstream hardcodes BGGR, which swaps red/blue on RGGB sensors) and
+`patches/windows_port.patch` (Windows-only CMake tweak: find `python` instead
+of `python3`; a no-op on Linux).
 Edit the C++ under `PhotonCamera/app/src/main/cpp/`, rebuild with
 `cmake --build build/esd4d --target esd4d_burst post_replay`, re-run.
 Commit or stash your PhotonCamera edits before re-running `install_wsl.sh`
@@ -135,8 +161,11 @@ pipeline changes:
    cached, so this takes minutes, not the full half hour).
 3. If the self-test passes and your real bursts look right, pin it
    permanently: edit the default `PHOTON_SHA` in `install_wsl.sh` **and** the
-   same variable in `.github/workflows/build.yml`, commit, push — CI then
-   verifies the update on a clean machine too.
+   workflow-level `env:` block at the top of `.github/workflows/build.yml`
+   (both jobs inherit it from there), commit, push — CI then verifies the
+   update on a clean machine too. The two kit patches must still apply on the
+   new commit; if `post_replay_args.patch` stops applying, regenerate it from
+   your diff.
 4. If the build breaks on the new commit, run plain `./install_wsl.sh` again:
    it returns to the pinned default, you are never stuck.
 
@@ -144,7 +173,9 @@ pipeline changes:
 
 `.github/workflows/build.yml` builds both binaries and runs the synthetic
 test on every push; artifacts are attached to the run. On a public repo this
-is free — nothing to sign up for.
+is free — nothing to sign up for. The `linux` job is authoritative; the
+`windows` job (experimental native exe build, see above) is
+`continue-on-error` and only fails visibly in its own log.
 
 ### Creating the GitHub repo (first push)
 

@@ -1,0 +1,36 @@
+diff --git a/app/src/main/cpp/esd4d/CMakeLists.txt b/app/src/main/cpp/esd4d/CMakeLists.txt
+index 541141d2..72565d43 100644
+--- a/app/src/main/cpp/esd4d/CMakeLists.txt
++++ b/app/src/main/cpp/esd4d/CMakeLists.txt
+@@ -51,7 +51,13 @@ endif()
+ cmrc_add_resource_library(esd4d_model NAMESPACE esdmodel WHENCE "${model_dir}"
+     "${model_dir}/kernelnet_v3_params.ncnn.param"
+     "${model_dir}/kernelnet_v3_params.ncnn.bin" ${noise_assets} ${refine_assets})
+-find_program(ESD4D_PYTHON NAMES python3 REQUIRED NO_CMAKE_FIND_ROOT_PATH)
++if(WIN32)
++    # Windows machines expose CPython as "python"; "python3" may resolve
++    # to the Microsoft Store alias stub, which cannot run the generators.
++    find_program(ESD4D_PYTHON NAMES python python3 REQUIRED NO_CMAKE_FIND_ROOT_PATH)
++else()
++    find_program(ESD4D_PYTHON NAMES python3 python REQUIRED NO_CMAKE_FIND_ROOT_PATH)
++endif()
+ set(tuning_dir "${CMAKE_CURRENT_SOURCE_DIR}/../framework/tuning")
+ set(tunables_header "${CMAKE_CURRENT_SOURCE_DIR}/Tunables.hpp")
+ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+diff --git a/app/src/main/cpp/shaders/CMakeLists.txt b/app/src/main/cpp/shaders/CMakeLists.txt
+index 978b9da0..c208dabc 100644
+--- a/app/src/main/cpp/shaders/CMakeLists.txt
++++ b/app/src/main/cpp/shaders/CMakeLists.txt
+@@ -72,7 +72,11 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/esd4d_shader_catalog.inc"
+ target_include_directories(esd4d_shaders INTERFACE "${CMAKE_CURRENT_BINARY_DIR}")
+ 
+ find_program(ESD_SPIRV_DIS spirv-dis REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+-find_program(ESD_REFLECT_PYTHON python3 REQUIRED NO_CMAKE_FIND_ROOT_PATH)
++if(WIN32)
++    find_program(ESD_REFLECT_PYTHON python python3 REQUIRED NO_CMAKE_FIND_ROOT_PATH)
++else()
++    find_program(ESD_REFLECT_PYTHON python3 python REQUIRED NO_CMAKE_FIND_ROOT_PATH)
++endif()
+ set(esd_interface "${CMAKE_CURRENT_BINARY_DIR}/EsdShaders.hpp")
+ set(reflect_esd4d "${CMAKE_CURRENT_SOURCE_DIR}/../esd4d/tools/reflect_esd4d.py")
+ add_custom_command(OUTPUT "${esd_interface}"
