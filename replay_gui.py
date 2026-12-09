@@ -770,15 +770,37 @@ def start_run(form):
     return shlex.join(argv)
 
 
+def read_jpg_exif(out_dir, stem):
+    jpg_path = Path(out_dir) / f"{stem}_replay.jpg"
+    if jpg_path.is_file():
+        try:
+            from PIL import Image
+            with Image.open(jpg_path) as im:
+                desc = im.getexif().get(270)
+                if desc:
+                    return str(desc)
+        except Exception:
+            pass
+    report_path = Path(out_dir) / f"{stem}_report.json"
+    if report_path.is_file():
+        try:
+            data = json.loads(report_path.read_text(encoding="utf-8"))
+            return data.get("exif_description") or ""
+        except Exception:
+            pass
+    return ""
+
+
 def status_payload():
     started, finished = state.get("started"), state.get("finished")
     elapsed = int((finished or time.time()) - started) if started else 0
-    files = []
+    files, exif_text = [], ""
     if state.get("code") == 0 and state.get("out"):
         files = result_files(state["out"], state["stem"])
+        exif_text = read_jpg_exif(state["out"], state["stem"])
     return {"running": state["running"], "code": state["code"],
             "elapsed_s": elapsed, "log": "".join(state["log"]),
-            "files": files, "cmd": state["cmd"]}
+            "files": files, "exif": exif_text, "cmd": state["cmd"]}
 
 
 # ------------------------------------------------------------------ pages --
@@ -1051,7 +1073,7 @@ pre {
     <div class="tab-content" id="tab_body"></div>
   </div>
 
-  <!-- RIGHT: Runner, Preview & Console -->
+  <!-- RIGHT: Runner, Preview, EXIF & Console -->
   <div class="right-col">
     <div class="panel">
       <div class="run-bar">
@@ -1060,6 +1082,13 @@ pre {
       </div>
       <div class="preview-box" id="results">
         <div class="empty-preview">Здесь появится готовое изображение и файлы результата (.jpg / .dng)</div>
+      </div>
+    </div>
+
+    <div class="panel" id="exif_panel" style="display:none">
+      <div class="box-pad">
+        <div class="group-title">EXIF параметры снимка (ImageDescription из JPG)</div>
+        <pre id="exif_box" style="color:#93c5fd;max-height:240px;overflow:auto">—</pre>
       </div>
     </div>
 
@@ -1088,7 +1117,7 @@ let BURSTS = [];
 let PRESETS = [];
 let VALUES = {};
 let BASE = {
-  burst_pick: '', burst: '', out: 'out', motion: 'pyramid',
+  burst_pick: '', burst: '', out: 'out', motion: 'halide',
   merge_strength: 0, denoise_strength: 0,
   sharpness: 0.20, saturation: 1.0, contrast: 0.0, shadows: 0.0,
   cfa: '', rotation: '', noise_s: '', noise_o: '',
@@ -1330,6 +1359,7 @@ function resetAllTunables() {
   for (const s of getMainSliders()) {
     BASE[s.id] = s.default;
   }
+  BASE.motion = 'halide';
   BASE.fixed_noise = false;
   BASE.noise_s = '';
   BASE.noise_o = '';
@@ -1414,7 +1444,7 @@ function renderIOTab(box) {
       <div class="ctrl">
         <div class="ctrl-label">Выравнивание (--motion)</div>
         <div style="margin-top:6px"><select onchange="BASE.motion=this.value;saveState()">
-          ${['pyramid','off','refineNet','lk'].map(m => `<option value="${m}" ${BASE.motion===m?'selected':''}>${m}</option>`).join('')}
+          ${['halide','flownet','off'].map(m => `<option value="${m}" ${BASE.motion===m?'selected':''}>${m}</option>`).join('')}
         </select></div>
       </div>
       <div class="ctrl">
@@ -1693,7 +1723,7 @@ async function poll() {
   if (s.code === 0) {
     st.className = 'ok';
     st.textContent = `Готово за ${s.elapsed_s} с`;
-    showResults(s.files);
+    showResults(s.files, s.exif);
   } else {
     st.className = 'err';
     st.textContent = `Ошибка (код ${s.code})`;
@@ -1702,9 +1732,17 @@ async function poll() {
   document.getElementById('run').disabled = false;
 }
 
-function showResults(files) {
+function showResults(files, exifText) {
   const box = document.getElementById('results');
+  const exifPanel = document.getElementById('exif_panel');
+  const exifBox = document.getElementById('exif_box');
   box.innerHTML = '';
+  if (exifText) {
+    exifBox.textContent = exifText;
+    exifPanel.style.display = 'block';
+  } else {
+    exifPanel.style.display = 'none';
+  }
   if (!files || !files.length) {
     box.innerHTML = '<div class="empty-preview">Выходные файлы не найдены</div>';
     return;

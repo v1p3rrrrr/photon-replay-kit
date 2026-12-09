@@ -64,8 +64,10 @@ jobs:
           # rename fails). Ninja keeps a single rule per output file.
           cmake -S PhotonCamera/app/src/main/cpp/esd4d -B build/esd4d -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DESD4D_FLOWNET=ON
           cmake --build build/esd4d --target esd4d_burst post_replay --parallel "$(nproc)"
+          cp PhotonCamera/app/src/main/assets/models/flownet_flat.ncnn.* build/esd4d/
 
       - name: End-to-end synthetic test
         run: |
@@ -78,6 +80,8 @@ jobs:
           name: photon-replay-binaries-linux-x64
           path: |
             build/esd4d/esd4d_burst
+            build/esd4d/flownet_flat.ncnn.param
+            build/esd4d/flownet_flat.ncnn.bin
             build/esd4d/postpipeline/post_replay
           if-no-files-found: error
 
@@ -210,8 +214,10 @@ jobs:
             -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl \
             -DCMAKE_PREFIX_PATH="$(pwd)/deps/ncnn" \
             -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded \
-            -DESD4D_CLANG:FILEPATH="$ESD4D_LLVM_DIR/bin/clang++.exe"
+            -DESD4D_CLANG:FILEPATH="$ESD4D_LLVM_DIR/bin/clang++.exe" \
+            -DESD4D_FLOWNET=ON
           cmake --build D:/b --target esd4d_burst post_replay --parallel "$(nproc)"
+          cp PhotonCamera/app/src/main/assets/models/flownet_flat.ncnn.* D:/b/
           test -f D:/b/esd4d_burst.exe && test -f D:/b/postpipeline/post_replay.exe
 
       - name: End-to-end synthetic test (lavapipe software Vulkan)
@@ -267,6 +273,7 @@ jobs:
         run: |
           mkdir -p artifacts/postpipeline
           cp D:/b/esd4d_burst.exe artifacts/
+          cp D:/b/flownet_flat.ncnn.* artifacts/
           cp D:/b/postpipeline/post_replay.exe artifacts/postpipeline/
           # Bundle the redistributable Vulkan loader so the zip also works on
           # machines without a GPU driver (those have no System32
@@ -290,6 +297,8 @@ jobs:
           name: photon-replay-binaries-windows-x64
           path: |
             artifacts/esd4d_burst.exe
+            artifacts/flownet_flat.ncnn.param
+            artifacts/flownet_flat.ncnn.bin
             artifacts/vulkan-1.dll
             artifacts/postpipeline/post_replay.exe
             artifacts/postpipeline/vulkan-1.dll

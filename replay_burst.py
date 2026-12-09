@@ -42,8 +42,8 @@ def parse_args():
     p.add_argument("burst", nargs="?", type=Path, default=default_burst,
                    help=f"burst.zip from the phone, or a folder with _fNN.dng frames (default: {default_burst.name})")
     p.add_argument("-o", "--out", type=Path, default=Path("."), help="output directory (default: cwd)")
-    p.add_argument("--motion", default="pyramid", choices=["off", "pyramid", "refineNet", "lk"],
-                   help="alignment method (default: pyramid; 'halide' needs a Halide build)")
+    p.add_argument("--motion", default="halide", choices=["halide", "flownet", "off"],
+                   help="alignment method (default: halide)")
     p.add_argument("--merge-strength", type=float, default=None, metavar="STOPS",
                    help="merge strength in stops (camera default 0, range -4..+8)")
     p.add_argument("--denoise-strength", type=float, default=0.0, metavar="STOPS",
@@ -91,6 +91,14 @@ def resolve_binary(path):
     exe = path.with_suffix(".exe")
     return exe if exe.is_file() else path
 
+def find_flownet_models(esd_bin):
+    kit_root = Path(__file__).resolve().parent
+    for folder in (esd_bin.parent, kit_root / "PhotonCamera" / "app" / "src" / "main" / "assets" / "models"):
+        param = folder / "flownet_flat.ncnn.param"
+        weights = folder / "flownet_flat.ncnn.bin"
+        if param.is_file() and weights.is_file():
+            return param.resolve(), weights.resolve()
+    fail(f"FlowNet models (flownet_flat.ncnn.param/.bin) not found in {esd_bin.parent}")
 
 def find_binaries(args):
     esd = (args.esd4d or args.build / "esd4d_burst").resolve()
@@ -274,14 +282,69 @@ def run(cmd, **kw):
     return proc, dt
 
 
-def rgba_to_png(data, width, height, path, rotation=0):
+def rgba_to_png(data, width, height, path, rotation=0, exif_description=None):
     from PIL import Image
     plane = np.frombuffer(data, np.uint8)
     out_w, out_h = (height, width) if rotation in (90, 270) else (width, height)
     image = Image.frombytes("RGBA", (out_w, out_h), plane.tobytes())
     if path.suffix.lower() in (".jpg", ".jpeg"):
         image = image.convert("RGB")
+        if exif_description:
+            exif = Image.Exif()
+            # EXIF ImageDescription (270) по стандарту TIFF/EXIF хранит ASCII
+            exif[270] = exif_description.encode("ascii", "replace").decode("ascii")
+            exif[305] = "photon-replay-kit"
+            image.save(path, quality=95, exif=exif.tobytes())
+            return
     image.save(path, quality=95)
+
+def build_exif_description(args, frames_count, cfa, base_s, base_o, post_s, post_o, merge_ms, post_ms):
+    """Формирует EXIF ImageDescription в формате Parameters.describe() из PhotonCamera."""
+    sharp = args.sharpness if args.sharpness is not None else 0.20
+    sat = args.saturation if args.saturation is not None else 1.00
+    contrast = args.contrast if args.contrast is not None else 0.00
+    shadows = args.shadows if args.shadows is not None else 0.00
+    denoise_str = args.denoise_strength if args.denoise_strength is not None else 0.00
+    merge_str = args.merge_strength if args.merge_strength is not None else 0.00
+
+    lines = [
+        "parameters:",
+        f" hasGainMap={bool(args.gainmap)}",
+        f" FrameCount={frames_count}",
+        f" CFA={CFA_NAMES[cfa]} ({cfa})",
+        f" Motion={args.motion}",
+        f" Sharp={sharp:.2f}",
+        f" Sat={sat:.2f}",
+        f" Contrast={contrast:.2f}",
+        f" Denoise={denoise_str:.2f}",
+        f" Noise Merging={merge_str:.2f}",
+        f" Shadows={shadows:.2f}",
+        f" FixedNoise={bool(args.fixed_noise or args.noise)}",
+        f" AppliedNoiseS={base_s:.6g}",
+        f" AppliedNoiseO={base_o:.6g}",
+        f" PostNoiseS={post_s:.6g}",
+        f" PostNoiseO={post_o:.6g}",
+        f" TotalProcessingTime={round(merge_ms + post_ms)}ms",
+        f" MergeTime={round(merge_ms)}ms",
+        f" PostProcessingTime={round(post_ms)}ms",
+    ]
+
+    tunable_lines = []
+    if args.tunables and args.tunables.is_file():
+        for raw_line in args.tunables.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = raw_line.strip()
+            if s and not s.startswith("#"):
+                tunable_lines.append(f" [ESD4D] {s}")
+    if args.tone:
+        tunable_lines.append(f" [POST] pref_tunable_postpipeline_tonepipeline={args.tone}")
+    for pref in args.pref:
+        tunable_lines.append(f" [POST] {pref}")
+
+    if tunable_lines:
+        lines.append("tunables:")
+        lines.extend(tunable_lines)
+
+    return "\n".join(lines)
 
 
 def write_dng(output, pixels_u16, reference, description):
@@ -359,8 +422,21 @@ def main():
           f"{'overridden' if args.noise else 'from EXIF NoiseProfile'})")
 
     # 1. ESD4D burst merge (Vulkan)
+    motion_mode = args.motion
+    if args.tunables and args.tunables.is_file():
+        tun_text = args.tunables.read_text(encoding="utf-8", errors="ignore")
+        m_align = re.search(r"^\s*alignerSelect\s*=\s*(halide|flownet|off)\s*$", tun_text, re.M)
+        if m_align:
+            motion_mode = m_align.group(1)
+
+    if motion_mode == "flownet":
+        fn_param, fn_bin = find_flownet_models(esd)
+        motion_spec = f'flownet "{fn_param.as_posix()}" "{fn_bin.as_posix()}"'
+    else:
+        motion_spec = motion_mode
+
     manifest = [f"{w} {h} {cfa} {ref['white']:.0f} {ref['black'][0]:.4g} {ref['black'][1]:.4g} "
-                f"{ref['black'][2]:.4g} {ref['black'][3]:.4g} {noise_s:.9g} {noise_o:.9g} {args.motion}"]
+                f"{ref['black'][2]:.4g} {ref['black'][3]:.4g} {noise_s:.9g} {noise_o:.9g} {motion_spec}"]
     for f in frames:
         name = f["path"].name
         plane = workdir / (name.replace(".dng", ".u16"))
@@ -423,13 +499,16 @@ def main():
     proc, post_ms = run(post_cmd, cwd=workdir)
     print(f"post    : {proc.stdout.strip()}")
 
-    # 4. Сохранение DNG и JPG
+    # 4. Сохранение DNG и JPG с вшитым EXIF ImageDescription
     rot = args.rotation or 0
+    exif_desc = build_exif_description(
+        args, len(frames), cfa, base_s, base_o, post_s, post_o, merge_ms, post_ms
+    )
     dng_path = args.out / f"{stem}_replay.dng"
     jpg_path = args.out / f"{stem}_replay.jpg"
     write_dng(dng_path, np.rint(np.clip(m32, 0, 1) * 65535).astype("<u2").reshape(h, w),
-              ref["path"], f"PhotonCamera desktop replay; {len(frames)} frames; motion={args.motion}")
-    rgba_to_png((workdir / "out.rgba8").read_bytes(), w, h, jpg_path, rot)
+              ref["path"], exif_desc)
+    rgba_to_png((workdir / "out.rgba8").read_bytes(), w, h, jpg_path, rot, exif_desc)
 
     if args.gainmap:
         gain_cmd = [post, "gainmap", w, h, 16, "merged.f16", "gain.rgba8", f"{post_s:.9g}",
@@ -458,8 +537,13 @@ def main():
                    applied_noise={k: float(v) for k, v in applied.items()},
                    merge_strength=args.merge_strength,
                    denoise_strength=args.denoise_strength,
+                   sharpness=args.sharpness,
+                   saturation=args.saturation,
+                   contrast=args.contrast,
+                   shadows=args.shadows,
                    tone=args.tone,
-                   tunables=str(args.tunables) if args.tunables else None)
+                   tunables=str(args.tunables) if args.tunables else None,
+                   exif_description=exif_desc)
     
     (args.out / f"{stem}_report.json").write_text(json.dumps(summary, indent=2))
 
