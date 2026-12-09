@@ -45,7 +45,17 @@ def parse_args():
     p.add_argument("--motion", default="pyramid", choices=["off", "pyramid", "refineNet", "lk"],
                    help="alignment method (default: pyramid; 'halide' needs a Halide build)")
     p.add_argument("--merge-strength", type=float, default=None, metavar="STOPS",
-                   help="merge strength in stops (camera default -0.5)")
+                   help="merge strength in stops (camera default 0, range -4..+8)")
+    p.add_argument("--denoise-strength", type=float, default=0.0, metavar="STOPS",
+                   help="post denoise strength in stops (camera default 0, range -6..+4)")
+    p.add_argument("--sharpness", type=float, default=None, metavar="VAL",
+                   help="main sharpness slider (camera default 0.20, range -0.2..+1.0)")
+    p.add_argument("--saturation", type=float, default=None, metavar="VAL",
+                   help="main saturation slider (camera default 1.0, range 0..3)")
+    p.add_argument("--contrast", type=float, default=None, metavar="VAL",
+                   help="main contrast slider (camera default 0.0, range 0..3)")
+    p.add_argument("--shadows", type=float, default=None, metavar="VAL",
+                   help="main shadows slider (camera default 0.0, range -1..+2)")
     p.add_argument("--tunables", type=Path, metavar="FILE",
                    help="key=value overrides for esd4d Tunables.hpp fields")
     p.add_argument("--fixed-noise", action="store_true",
@@ -264,11 +274,11 @@ def run(cmd, **kw):
     return proc, dt
 
 
-def rgba_to_png(data, width, height, path):
+def rgba_to_png(data, width, height, path, rotation=0):
     from PIL import Image
     plane = np.frombuffer(data, np.uint8)
-    shape = (height, width) if plane.size == width * height * 4 else (width, height)
-    image = Image.frombytes("RGBA", shape[::-1], plane.tobytes())
+    out_w, out_h = (height, width) if rotation in (90, 270) else (width, height)
+    image = Image.frombytes("RGBA", (out_w, out_h), plane.tobytes())
     if path.suffix.lower() in (".jpg", ".jpeg"):
         image = image.convert("RGB")
     image.save(path, quality=95)
@@ -385,7 +395,14 @@ def main():
         matrix_csv = args.matrix or compute_color_matrix(page, neutral)
 
     # 3. Нативный запуск post_replay (Vulkan: AMaZE demosaic, SmartNR, tone pipeline)
-    post_s, post_o = (args.noise if args.noise else (noise_s / len(frames), noise_o / len(frames)))
+    # На телефоне после ESD4D используется вычисленный appliedNoise (NoiseModeler.baseModel),
+    # делится на число кадров (computeStackingNoiseModel) и умножается на 2^noiseRstr (NativePost.java).
+    base_s = float(applied["S"]) if "S" in applied else noise_s
+    base_o = float(applied["O"]) if "O" in applied else noise_o
+    denoise_mult = 2.0 ** (args.denoise_strength or 0.0)
+    post_s = (base_s / len(frames)) * denoise_mult
+    post_o = (base_o / len(frames)) * denoise_mult
+
     post_cmd = [post, "sdr", w, h, 16, "merged.f16", "out.rgba8", f"{post_s:.9g}", f"{post_o:.9g}",
                 "--cfa", cfa, "--pipeline-cache", cache]
     if white_csv:
@@ -396,23 +413,27 @@ def main():
         post_cmd += ["--tone", args.tone]
     if args.rotation is not None:
         post_cmd += ["--rotation", args.rotation]
-    for pref in args.pref:                
-        post_cmd += ["--pref", pref]   
+    for flag, val in (("--sharpness", args.sharpness), ("--saturation", args.saturation),
+                      ("--contrast", args.contrast), ("--shadows", args.shadows)):
+        if val is not None:
+            post_cmd += [flag, f"{val:.6g}"]
+    for pref in args.pref:
+        post_cmd += ["--pref", pref]
 
     proc, post_ms = run(post_cmd, cwd=workdir)
     print(f"post    : {proc.stdout.strip()}")
 
     # 4. Сохранение DNG и JPG
+    rot = args.rotation or 0
     dng_path = args.out / f"{stem}_replay.dng"
     jpg_path = args.out / f"{stem}_replay.jpg"
     write_dng(dng_path, np.rint(np.clip(m32, 0, 1) * 65535).astype("<u2").reshape(h, w),
               ref["path"], f"PhotonCamera desktop replay; {len(frames)} frames; motion={args.motion}")
-    rgba_to_png((workdir / "out.rgba8").read_bytes(), w, h, jpg_path)
+    rgba_to_png((workdir / "out.rgba8").read_bytes(), w, h, jpg_path, rot)
 
     if args.gainmap:
         gain_cmd = [post, "gainmap", w, h, 16, "merged.f16", "gain.rgba8", f"{post_s:.9g}",
                     f"{post_o:.9g}", "--cfa", cfa, "--pipeline-cache", cache]
-        for pref in args.pref: gain_cmd += ["--pref", pref]
         if white_csv:
             gain_cmd += ["--white", white_csv]
         if matrix_csv:
@@ -421,16 +442,25 @@ def main():
             gain_cmd += ["--tone", args.tone]
         if args.rotation is not None:
             gain_cmd += ["--rotation", args.rotation]
+        for flag, val in (("--sharpness", args.sharpness), ("--saturation", args.saturation),
+                          ("--contrast", args.contrast), ("--shadows", args.shadows)):
+            if val is not None:
+                gain_cmd += [flag, f"{val:.6g}"]
+        for pref in args.pref:
+            gain_cmd += ["--pref", pref]
         run(gain_cmd, cwd=workdir)
-        rgba_to_png((workdir / "gain.rgba8").read_bytes(), w, h, args.out / f"{stem}_gain.png")
+        rgba_to_png((workdir / "gain.rgba8").read_bytes(), w, h, args.out / f"{stem}_gain.png", rot)
 
     summary = dict(frames=len(frames), width=w, height=h, cfa=CFA_NAMES[cfa], motion=args.motion,
                    merge_ms=round(merge_ms), post_ms=round(post_ms),
                    noise=dict(source="override" if args.noise else "exif", s=noise_s, o=noise_o),
                    post_noise=dict(s=post_s, o=post_o),
                    applied_noise={k: float(v) for k, v in applied.items()},
-                   merge_strength=args.merge_strength, tone=args.tone,
+                   merge_strength=args.merge_strength,
+                   denoise_strength=args.denoise_strength,
+                   tone=args.tone,
                    tunables=str(args.tunables) if args.tunables else None)
+    
     (args.out / f"{stem}_report.json").write_text(json.dumps(summary, indent=2))
 
     if not args.keep_intermediate:

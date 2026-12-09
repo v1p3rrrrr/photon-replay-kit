@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Web tuning studio for PhotonCamera desktop replay (zero-hardcode dynamic schema + disk presets).
 
-Automatically discovers all ESD4D and PostPipeline tunables directly from
-PhotonCamera's C++ node declarations (local PhotonCamera/ clone or GitHub at
-the PHOTON_SHA pinned in .github/workflows/build.yml) and caches the parsed
-schema in build/esd4d/tunables_schema.json.
+Automatically discovers all main HDRX sliders (from preferences.xml + default_prefs.xml)
+and all ESD4D / PostPipeline tunables (from C++ node declarations) in PhotonCamera
+at the PHOTON_SHA pinned in .github/workflows/build.yml, caching the schema in
+build/esd4d/tunables_schema.json.
 
 Persists last state and named presets on disk inside presets/.
 Run: python replay_gui.py -> http://localhost:8787
@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+import xml.etree.ElementTree as ET
 import zipfile
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,6 +33,16 @@ PORT = int(os.environ.get("PORT", "8787"))
 SCHEMA_CACHE = KIT / "build" / "esd4d" / "tunables_schema.json"
 PRESETS_DIR = KIT / "presets"
 LAST_STATE_FILE = PRESETS_DIR / "_last.json"
+
+# Mapping of Android preference keys in preferences.xml to replay_burst.py CLI flags
+MAIN_SLIDER_SPECS = [
+    ("@string/pref_noise_seekbar_key",      "denoise_strength", "--denoise-strength", "POST",  "Сила шумоподавления", -6.0, 4.0, 0.1,  0.0),
+    ("@string/pref_merge_seekbar_key",      "merge_strength",   "--merge-strength",   "ESD4D", "Сила слияния шума",   -4.0, 8.0, 0.1,  0.0),
+    ("@string/pref_sharpness_seekbar_key",  "sharpness",        "--sharpness",        "POST",  "Резкость",            -0.2, 1.0, 0.05, 0.20),
+    ("@string/pref_saturation_seekbar_key", "saturation",       "--saturation",       "POST",  "Насыщенность",         0.0, 3.0, 0.1,  1.0),
+    ("@string/pref_contrast_seekbar_key",   "contrast",         "--contrast",         "POST",  "Контраст",             0.0, 3.0, 0.1,  0.0),
+    ("@string/pref_shadows_seekbar_key",    "shadows",          "--shadows",          "POST",  "Тени",                -1.0, 2.0, 0.1,  0.0),
+]
 
 state = {
     "running": False, "cmd": None, "log": [], "code": None,
@@ -124,7 +135,83 @@ def delete_preset(name):
     return {"ok": True}
 
 
-# ----------------------------------------------- dynamic C++ tunable parser --
+# ----------------------------------------------- dynamic C++ & XML parser --
+
+def default_main_sliders():
+    return [
+        {
+            "xml_key": xml_k, "id": field_id, "flag": flag, "target": target,
+            "title_ru": title_ru, "title_en": field_id,
+            "min": low, "max": high, "step": step, "default": def_val,
+        }
+        for xml_k, field_id, flag, target, title_ru, low, high, step, def_val in MAIN_SLIDER_SPECS
+    ]
+
+
+def parse_main_sliders_from_xml(prefs_xml, defaults_xml, strings_xml=""):
+    """Auto-discover main screen sliders from preferences.xml + default_prefs.xml + strings.xml."""
+    res_map = {}
+    for xml_text in (defaults_xml, strings_xml):
+        if not xml_text:
+            continue
+        try:
+            root = ET.fromstring(xml_text)
+            for child in root:
+                name = child.attrib.get("name")
+                if name and child.text is not None:
+                    res_map[f"@{child.tag}/{name}"] = child.text.strip()
+        except Exception:
+            pass
+
+    by_xml_key = {spec[0]: spec for spec in MAIN_SLIDER_SPECS}
+    discovered = {}
+    if prefs_xml:
+        try:
+            root = ET.fromstring(prefs_xml)
+            ns_a = "{http://schemas.android.com/apk/res/android}"
+            ns_app = "{http://schemas.android.com/apk/res-auto}"
+            for elem in root.iter():
+                k = elem.attrib.get(f"{ns_a}key") or ""
+                if k not in by_xml_key:
+                    continue
+                xml_k, field_id, flag, target, title_ru, f_min, f_max, f_step, f_def = by_xml_key[k]
+                raw_min = elem.attrib.get(f"{ns_app}minValue")
+                raw_max = elem.attrib.get(f"{ns_app}maxValue")
+                raw_spu = elem.attrib.get(f"{ns_app}stepPerUnit")
+                raw_def = elem.attrib.get(f"{ns_a}defaultValue") or elem.attrib.get(f"{ns_app}defaultValue")
+                raw_title = elem.attrib.get(f"{ns_a}title") or ""
+
+                low = float(raw_min) if raw_min is not None else f_min
+                high = float(raw_max) if raw_max is not None else f_max
+                step = round(1.0 / float(raw_spu), 6) if raw_spu and float(raw_spu) > 0 else f_step
+                resolved_def = res_map.get(raw_def, raw_def) if raw_def else None
+                try:
+                    def_val = float(resolved_def) if resolved_def is not None else f_def
+                except ValueError:
+                    def_val = f_def
+                title_en = res_map.get(raw_title, field_id)
+                discovered[k] = {
+                    "xml_key": xml_k, "id": field_id, "flag": flag, "target": target,
+                    "title_ru": title_ru, "title_en": title_en,
+                    "min": low, "max": high, "step": step, "default": def_val,
+                }
+        except Exception:
+            pass
+
+    result = []
+    for spec in MAIN_SLIDER_SPECS:
+        xml_k = spec[0]
+        if xml_k in discovered:
+            result.append(discovered[xml_k])
+        else:
+            _, field_id, flag, target, title_ru, low, high, step, def_val = spec
+            result.append({
+                "xml_key": xml_k, "id": field_id, "flag": flag, "target": target,
+                "title_ru": title_ru, "title_en": field_id,
+                "min": low, "max": high, "step": step, "default": def_val,
+            })
+    return result
+
 
 def detect_photon_sha():
     build_yml = KIT / ".github" / "workflows" / "build.yml"
@@ -402,12 +489,13 @@ def parse_tunables_from_cpp(source_text, target):
 
 
 def discover_from_local(sha):
-    root = KIT / "PhotonCamera" / "app" / "src" / "main" / "cpp"
-    if not root.is_dir():
+    photon_root = KIT / "PhotonCamera" / "app" / "src" / "main"
+    cpp_root = photon_root / "cpp"
+    if not cpp_root.is_dir():
         return None
     fields = []
     for sub, target in (("esd4d", "esd4d"), ("postpipeline", "post")):
-        sub_dir = root / sub
+        sub_dir = cpp_root / sub
         if not sub_dir.is_dir():
             continue
         for p in sorted(sub_dir.rglob("*")):
@@ -415,7 +503,14 @@ def discover_from_local(sha):
                 txt = p.read_text(encoding="utf-8", errors="ignore")
                 if "TUNABLE" in txt:
                     fields.extend(parse_tunables_from_cpp(txt, target))
-    return {"sha": sha, "source": "local:PhotonCamera", "fields": fields} if fields else None
+
+    res_root = photon_root / "res"
+    prefs_xml = (res_root / "xml" / "preferences.xml").read_text(encoding="utf-8", errors="ignore") if (res_root / "xml" / "preferences.xml").is_file() else ""
+    defs_xml = (res_root / "values" / "default_prefs.xml").read_text(encoding="utf-8", errors="ignore") if (res_root / "values" / "default_prefs.xml").is_file() else ""
+    strs_xml = (res_root / "values" / "strings.xml").read_text(encoding="utf-8", errors="ignore") if (res_root / "values" / "strings.xml").is_file() else ""
+    main_sliders = parse_main_sliders_from_xml(prefs_xml, defs_xml, strs_xml)
+
+    return {"sha": sha, "source": "local:PhotonCamera", "fields": fields, "main_sliders": main_sliders} if fields else None
 
 
 def discover_from_github(sha):
@@ -424,9 +519,21 @@ def discover_from_github(sha):
     with urllib.request.urlopen(req, timeout=15) as resp:
         tree = json.loads(resp.read().decode("utf-8"))["tree"]
 
+    def fetch_raw(rel_path):
+        url = f"https://raw.githubusercontent.com/eszdman/PhotonCamera/{sha}/{rel_path}"
+        r_req = urllib.request.Request(url, headers={"User-Agent": "photon-replay-kit"})
+        with urllib.request.urlopen(r_req, timeout=15) as r:
+            return r.read().decode("utf-8", "ignore")
+
     fields = []
+    xml_paths = set()
     for entry in tree:
         p = entry["path"]
+        if p in ("app/src/main/res/xml/preferences.xml",
+                 "app/src/main/res/values/default_prefs.xml",
+                 "app/src/main/res/values/strings.xml"):
+            xml_paths.add(p)
+            continue
         if not p.endswith((".cpp", ".hpp")):
             continue
         if any(x in p for x in ("/tools/", "/tests/", "/cmake/")):
@@ -438,13 +545,16 @@ def discover_from_github(sha):
         else:
             continue
 
-        raw_url = f"https://raw.githubusercontent.com/eszdman/PhotonCamera/{sha}/{p}"
-        raw_req = urllib.request.Request(raw_url, headers={"User-Agent": "photon-replay-kit"})
-        with urllib.request.urlopen(raw_req, timeout=15) as r:
-            txt = r.read().decode("utf-8", "ignore")
+        txt = fetch_raw(p)
         if "TUNABLE" in txt:
             fields.extend(parse_tunables_from_cpp(txt, target))
-    return {"sha": sha, "source": f"github:{sha[:8]}", "fields": fields}
+
+    prefs_xml = fetch_raw("app/src/main/res/xml/preferences.xml") if "app/src/main/res/xml/preferences.xml" in xml_paths else ""
+    defs_xml = fetch_raw("app/src/main/res/values/default_prefs.xml") if "app/src/main/res/values/default_prefs.xml" in xml_paths else ""
+    strs_xml = fetch_raw("app/src/main/res/values/strings.xml") if "app/src/main/res/values/strings.xml" in xml_paths else ""
+    main_sliders = parse_main_sliders_from_xml(prefs_xml, defs_xml, strs_xml)
+
+    return {"sha": sha, "source": f"github:{sha[:8]}", "fields": fields, "main_sliders": main_sliders}
 
 
 def get_schema(force_refresh=False):
@@ -452,7 +562,7 @@ def get_schema(force_refresh=False):
     if not force_refresh and SCHEMA_CACHE.is_file():
         try:
             cached = json.loads(SCHEMA_CACHE.read_text(encoding="utf-8"))
-            if cached.get("sha") == sha and cached.get("fields"):
+            if cached.get("sha") == sha and cached.get("fields") and cached.get("main_sliders"):
                 return cached
         except Exception:
             pass
@@ -464,9 +574,10 @@ def get_schema(force_refresh=False):
         except Exception as exc:
             if SCHEMA_CACHE.is_file():
                 cached = json.loads(SCHEMA_CACHE.read_text(encoding="utf-8"))
+                cached.setdefault("main_sliders", default_main_sliders())
                 cached["warning"] = f"Используется оффлайн-кэш ({exc})"
                 return cached
-            return {"sha": sha, "source": "unavailable", "fields": [], "error": str(exc)}
+            return {"sha": sha, "source": "unavailable", "fields": [], "main_sliders": default_main_sliders(), "error": str(exc)}
 
     SCHEMA_CACHE.parent.mkdir(parents=True, exist_ok=True)
     SCHEMA_CACHE.write_text(json.dumps(schema, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -499,13 +610,18 @@ def build_argv(form):
         if val:
             argv += [flag, val]
 
-    ms = (form.get("merge_strength") or "").strip()
-    if ms:
+    schema = get_schema(force_refresh=False)
+    slider_defs = {s["id"]: s for s in (schema.get("main_sliders") or default_main_sliders())}
+    for field_id, spec in slider_defs.items():
+        raw_val = form.get(field_id)
+        if raw_val is None or str(raw_val).strip() == "":
+            continue
         try:
-            float(ms)
+            f_val = float(raw_val)
         except ValueError:
-            raise UserError(f"--merge-strength: ожидалось число, получено {ms!r}")
-        argv += ["--merge-strength", ms]
+            raise UserError(f"{spec['flag']}: ожидалось число, получено {raw_val!r}")
+        if abs(f_val - float(spec["default"])) > 1e-6:
+            argv += [spec["flag"], f"{f_val:.6g}"]
 
     ns = (form.get("noise_s") or "").strip()
     no = (form.get("noise_o") or "").strip()
@@ -542,7 +658,7 @@ def build_argv(form):
     if esd_lines:
         out_dir.mkdir(parents=True, exist_ok=True)
         tun_file = out_dir / "tunables_last.txt"
-        tun_file.write_text("\n".join(esd_lines) + "\n", encoding="utf-8")
+        tun_file.write_text("\n".join(esd_lines) + "\n", encoding="utf-8", newline="\n")
         argv += ["--tunables", str(tun_file)]
 
     prefs_dict = form.get("post_prefs") or {}
@@ -961,18 +1077,21 @@ pre {
 <script>
 const STORAGE_KEY = 'photon_replay_studio_v3';
 const BASE_PRESET_KEYS = [
-  'motion', 'merge_strength', 'cfa', 'rotation',
-  'noise_s', 'noise_o', 'noise_profile_occurrence',
+  'motion', 'merge_strength', 'denoise_strength',
+  'sharpness', 'saturation', 'contrast', 'shadows',
+  'cfa', 'rotation', 'noise_s', 'noise_o', 'noise_profile_occurrence',
   'fixed_noise', 'gainmap', 'keep_intermediate', 'tunables'
 ];
 
-let SCHEMA = { sha: '', source: '', fields: [] };
+let SCHEMA = { sha: '', source: '', fields: [], main_sliders: [] };
 let BURSTS = [];
 let PRESETS = [];
 let VALUES = {};
 let BASE = {
   burst_pick: '', burst: '', out: 'out', motion: 'pyramid',
-  merge_strength: '', cfa: '', rotation: '', noise_s: '', noise_o: '',
+  merge_strength: 0, denoise_strength: 0,
+  sharpness: 0.20, saturation: 1.0, contrast: 0.0, shadows: 0.0,
+  cfa: '', rotation: '', noise_s: '', noise_o: '',
   noise_profile_occurrence: '', fixed_noise: false, gainmap: false,
   keep_intermediate: false, tunables: '', build: ''
 };
@@ -1112,6 +1231,23 @@ async function deleteSelectedPreset() {
 }
 
 /* --- Tabs & Tunables --- */
+function getMainSliders() {
+  return (SCHEMA.main_sliders && SCHEMA.main_sliders.length) ? SCHEMA.main_sliders : [
+    { id: 'denoise_strength', flag: '--denoise-strength', target: 'POST',  title_ru: 'Сила шумоподавления', title_en: 'Noise Reduction Strength', min: -6, max: 4, step: 0.1, default: 0 },
+    { id: 'merge_strength',   flag: '--merge-strength',   target: 'ESD4D', title_ru: 'Сила слияния шума',   title_en: 'Noise Merge Strength',     min: -4, max: 8, step: 0.1, default: 0 },
+    { id: 'sharpness',        flag: '--sharpness',        target: 'POST',  title_ru: 'Резкость',            title_en: 'Sharpness',                min: -0.2, max: 1.0, step: 0.05, default: 0.20 },
+    { id: 'saturation',       flag: '--saturation',       target: 'POST',  title_ru: 'Насыщенность',        title_en: 'Saturation',               min: 0, max: 3, step: 0.1, default: 1.0 },
+    { id: 'contrast',         flag: '--contrast',         target: 'POST',  title_ru: 'Контраст',            title_en: 'Contrast',                 min: 0, max: 3, step: 0.1, default: 0.0 },
+    { id: 'shadows',          flag: '--shadows',          target: 'POST',  title_ru: 'Тени',                title_en: 'Shadows',                  min: -1, max: 2, step: 0.1, default: 0.0 },
+  ];
+}
+
+function isMainSliderModified(s) {
+  const raw = BASE[s.id];
+  const val = (raw === '' || raw === null || raw === undefined || !Number.isFinite(Number(raw))) ? s.default : Number(raw);
+  return Math.abs(val - s.default) > 1e-6;
+}
+
 function fieldTabId(cat) {
   for (const g of TAB_GROUPS) {
     if (g.cats.includes(cat)) return g.id;
@@ -1120,20 +1256,29 @@ function fieldTabId(cat) {
 }
 
 function modifiedInTab(tabId) {
+  if (tabId === '__io__') {
+    return getMainSliders().filter(isMainSliderModified).length;
+  }
   return SCHEMA.fields.filter(f => f.key in VALUES && fieldTabId(f.category) === tabId).length;
 }
 
 function updateModCount() {
-  const n = Object.keys(VALUES).length;
+  const n = Object.keys(VALUES).length + getMainSliders().filter(isMainSliderModified).length;
   document.getElementById('mod_count').textContent = n;
   renderTabs();
 }
 
 function setFieldVal(key, rawVal, field) {
   let val = rawVal;
-  if (field.type === 'INTEGER') val = Math.round(Number(val));
-  else if (field.type === 'DECIMAL') val = Number(Number(val).toFixed(6));
-  else if (field.type === 'BOOLEAN') val = Boolean(val);
+  if (field.type === 'INTEGER' || field.type === 'DECIMAL') {
+    let num = Number(val);
+    if (!Number.isFinite(num)) num = field.default;
+    if (field.min !== undefined) num = Math.max(field.min, num);
+    if (field.max !== undefined) num = Math.min(field.max, num);
+    val = field.type === 'INTEGER' ? Math.round(num) : Number(num.toFixed(6));
+  } else if (field.type === 'BOOLEAN') {
+    val = Boolean(val);
+  }
 
   const isDef = (val === field.default) || (field.type === 'DECIMAL' && Math.abs(val - field.default) < 1e-7);
   if (isDef) delete VALUES[key];
@@ -1152,6 +1297,27 @@ function setFieldVal(key, rawVal, field) {
   }
 }
 
+function setMainSliderVal(id, rawVal, commitRender = false) {
+  const s = getMainSliders().find(x => x.id === id);
+  if (!s) return;
+  let num = Number(rawVal);
+  if (!Number.isFinite(num)) num = s.default;
+  num = Math.max(s.min, Math.min(s.max, num));
+  num = Number(num.toFixed(6));
+  BASE[id] = num;
+  saveState();
+  updateModCount();
+  const card = document.getElementById('ctrl_main_' + id);
+  if (card) {
+    card.classList.toggle('modified', isMainSliderModified(s));
+    const rng = card.querySelector('input[type=range]');
+    const box = card.querySelector('input[type=number]');
+    if (rng && document.activeElement !== rng) rng.value = num;
+    if (box && document.activeElement !== box) box.value = num;
+  }
+  if (commitRender) renderActiveTab();
+}
+
 function resetField(key) {
   delete VALUES[key];
   saveState();
@@ -1161,6 +1327,12 @@ function resetField(key) {
 
 function resetAllTunables() {
   VALUES = {};
+  for (const s of getMainSliders()) {
+    BASE[s.id] = s.default;
+  }
+  BASE.fixed_noise = false;
+  BASE.noise_s = '';
+  BASE.noise_o = '';
   saveState();
   updateModCount();
   renderActiveTab();
@@ -1182,7 +1354,7 @@ function renderTabs() {
   for (const t of tabs) {
     const btn = document.createElement('button');
     btn.className = 'tab' + (activeTab === t.id ? ' active' : '');
-    const cnt = t.id === '__io__' ? 0 : modifiedInTab(t.id);
+    const cnt = modifiedInTab(t.id);
     btn.innerHTML = t.label + (cnt ? ` <span class="cnt">${cnt}</span>` : '');
     btn.onclick = () => { activeTab = t.id; saveState(); renderTabs(); renderActiveTab(); };
     container.appendChild(btn);
@@ -1201,6 +1373,28 @@ function renderIOTab(box) {
     ? BURSTS.map(b => `<option value="${esc(b.path)}" ${BASE.burst_pick === b.path ? 'selected' : ''}>${esc(b.name)} — ${b.frames} ${plural(b.frames,'кадр','кадра','кадров')}, ${b.mb} МБ (${esc(b.where)})</option>`).join('')
     : '<option value="">— архивы не найдены, укажите путь вручную ниже —</option>';
 
+  const slidersHtml = getMainSliders().map(s => {
+    const raw = BASE[s.id];
+    const val = (raw === '' || raw === null || raw === undefined || !Number.isFinite(Number(raw))) ? s.default : Number(raw);
+    const mod = Math.abs(val - s.default) > 1e-6;
+    return `
+      <div class="ctrl ${mod ? 'modified' : ''}" id="ctrl_main_${s.id}">
+        <div class="ctrl-head">
+          <div>
+            <div class="ctrl-label">${esc(s.title_ru)} (${esc(s.flag)})</div>
+            <div class="ctrl-meta"><span class="tag-pill">${esc(s.target)}</span><span class="ctrl-key">${esc(s.title_en)} (${s.min}..${s.max}, дефолт ${s.default})</span></div>
+          </div>
+          <button class="reset-btn" title="Сбросить к ${s.default}" onclick="setMainSliderVal('${s.id}', ${s.default}, true)">↺</button>
+        </div>
+        <div class="slider-row">
+          <input type="range" min="${s.min}" max="${s.max}" step="${s.step}" value="${val}"
+            oninput="setMainSliderVal('${s.id}', this.value, false)">
+          <input type="number" class="num-box" min="${s.min}" max="${s.max}" step="${s.step}" value="${val}"
+            onchange="setMainSliderVal('${s.id}', this.value, true)">
+        </div>
+      </div>`;
+  }).join('');
+
   box.innerHTML = `
     <div class="group-title">Источник бёрста</div>
     <div class="ctrl">
@@ -1211,6 +1405,9 @@ function renderIOTab(box) {
       <label class="ctrl-label" style="display:block;margin-top:10px">Папка результатов (-o)</label>
       <div style="margin-top:5px"><input type="text" id="base_out" value="${esc(BASE.out)}" oninput="BASE.out=this.value;saveState()"></div>
     </div>
+
+    <div class="group-title">Основные ползунки камеры (автоматически из preferences.xml)</div>
+    <div class="grid-2">${slidersHtml}</div>
 
     <div class="group-title">Базовые параметры запуска</div>
     <div class="grid-2">
@@ -1229,10 +1426,6 @@ function renderIOTab(box) {
           <option value="2" ${BASE.cfa==='2'?'selected':''}>2 — GBRG</option>
           <option value="3" ${BASE.cfa==='3'?'selected':''}>3 — BGGR</option>
         </select></div>
-      </div>
-      <div class="ctrl">
-        <div class="ctrl-label">Сила мерджа (--merge-strength)</div>
-        <div style="margin-top:6px"><input type="text" value="${esc(BASE.merge_strength)}" placeholder="-0.5 (дефолт камеры)" oninput="BASE.merge_strength=this.value;saveState()"></div>
       </div>
       <div class="ctrl">
         <div class="ctrl-label">Поворот (--rotation)</div>
@@ -1395,8 +1588,13 @@ async function loadSchema(refresh = false) {
   try {
     const r = await fetch(refresh ? '/api/schema/refresh' : '/api/schema', { method: refresh ? 'POST' : 'GET' });
     SCHEMA = await r.json();
+    for (const s of getMainSliders()) {
+      if (BASE[s.id] === undefined || BASE[s.id] === '' || BASE[s.id] === null) {
+        BASE[s.id] = s.default;
+      }
+    }
     if (SCHEMA.fields && SCHEMA.fields.length) {
-      badge.textContent = `Photon ${SCHEMA.sha.slice(0,7)} · ${SCHEMA.fields.length} настроек (${SCHEMA.source})`;
+      badge.textContent = `Photon ${SCHEMA.sha.slice(0,7)} · ${ getMainSliders().length } осн. + ${SCHEMA.fields.length} tunable (${SCHEMA.source})`;
     } else {
       badge.textContent = `Схема не загружена (${SCHEMA.error || 'нет сети'})`;
     }
@@ -1428,11 +1626,10 @@ function collectPayload() {
     if (f.target === 'esd4d') esd4d_tunables[key] = strVal;
     else post_prefs[key] = strVal;
   }
-  return {
+  const payload = {
     burst: BASE.burst || BASE.burst_pick,
     out: BASE.out, motion: BASE.motion,
     cfa: BASE.cfa, rotation: BASE.rotation,
-    merge_strength: BASE.merge_strength,
     noise_s: BASE.noise_s, noise_o: BASE.noise_o,
     noise_profile_occurrence: BASE.noise_profile_occurrence,
     fixed_noise: BASE.fixed_noise, gainmap: BASE.gainmap,
@@ -1440,6 +1637,10 @@ function collectPayload() {
     tunables: BASE.tunables, build: BASE.build,
     esd4d_tunables, post_prefs
   };
+  for (const s of getMainSliders()) {
+    payload[s.id] = BASE[s.id];
+  }
+  return payload;
 }
 
 async function runPipeline() {
@@ -1640,11 +1841,12 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     url = f"http://localhost:{PORT}"
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     print(f"PhotonCamera Replay Studio: {url}")
     print(f"Пресеты сохраняются в: {PRESETS_DIR}")
     print("Остановить: Ctrl+C")
-    threading.Thread(target=lambda: webbrowser.open(url), daemon=True).start()
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    threading.Thread(target=lambda: (time.sleep(0.2), webbrowser.open(url)), daemon=True).start()
+    server.serve_forever()
 
 
 if __name__ == "__main__":
