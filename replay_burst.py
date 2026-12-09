@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Replay a PhotonCamera burst.zip through the full desktop pipeline.
+"""Replay a PhotonCamera burst through the full native desktop pipeline.
 
 Input : a burst archive saved by the camera app (DCIM/.../<name>.zip with
-        <stem>_f00.dng ... <stem>_fNN.dng 16-bit raw frames).
+        <stem>_f00.dng ... <stem>_fNN.dng 16-bit raw frames) or a folder.
 Output: <stem>_replay.dng  - merged raw, white level 65535 (same format the
                              phone writes for stacked raws)
         <stem>_replay.jpg  - AMaZE demosaic + SmartNR + tone + sRGB
@@ -12,7 +12,6 @@ Everything in between runs the real PhotonCamera native code:
     esd4d_burst  (Vulkan merge: noise estimate, alignment, KernelNet, combine)
     post_replay  (Vulkan post: demosaic, denoise, tone pipeline, sRGB)
 
-Requires the binaries built by install_wsl.sh (default: ../build/esd4d).
 Part of the PhotonCamera desktop replay kit. GPL-3.0.
 """
 import argparse
@@ -21,7 +20,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -39,12 +37,14 @@ def fail(msg):
 
 
 def parse_args():
+    default_burst = Path(__file__).resolve().parent / "burst"
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("burst", type=Path, help="burst.zip from the phone, or a folder with _fNN.dng frames")
+    p.add_argument("burst", nargs="?", type=Path, default=default_burst,
+                   help=f"burst.zip from the phone, or a folder with _fNN.dng frames (default: {default_burst.name})")
     p.add_argument("-o", "--out", type=Path, default=Path("."), help="output directory (default: cwd)")
     p.add_argument("--motion", default="pyramid", choices=["off", "pyramid", "refineNet", "lk"],
                    help="alignment method (default: pyramid; 'halide' needs a Halide build)")
-    p.add_argument("--merge-strength", type=float, default=None, metavar="STOPS",
+    p.add_argument("--merge-strength", type=float, default=-0.5, metavar="STOPS",
                    help="merge strength in stops (camera default -0.5)")
     p.add_argument("--tunables", type=Path, metavar="FILE",
                    help="key=value overrides for esd4d Tunables.hpp fields")
@@ -53,12 +53,18 @@ def parse_args():
     p.add_argument("--noise", nargs=2, type=float, metavar=("S", "O"),
                    help="override the noise model (raw DN units, single frame)")
     p.add_argument("--noise-profile-occurrence", type=int, default=None, metavar="N",
-                   help="select among duplicate NoiseProfile tags (0=first)")
-    p.add_argument("--tone", default=None, choices=["curve", "new", "off"], help="tone pipeline for the JPG")
+                   help="select among duplicate NoiseProfile tags (0 or 1)")
+    p.add_argument("--tone", default="new", choices=["curve", "new", "off"],
+                   help="tone pipeline for the JPG (default: new)")
     p.add_argument("--rotation", type=int, default=None, choices=[0, 90, 180, 270], help="output rotation")
-    p.add_argument("--cfa", type=int, default=None, choices=[0, 1, 2, 3], help="override the CFA pattern")
+    p.add_argument("--cfa", type=int, default=None, choices=[0, 1, 2, 3],
+                   help="override CFA pattern (0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR; default: from EXIF)")
+    p.add_argument("--white", type=str, default=None,
+                   help="override white balance multipliers as r,g,b (default: from AsShotNeutral)")
+    p.add_argument("--matrix", type=str, default=None,
+                   help="override 3x3 color matrix as 9 comma-separated floats (default: from ColorMatrix1)")
     p.add_argument("--gainmap", action="store_true", help="also render the HDR gain map")
-    p.add_argument("--keep-intermediate", action="store_true", help="keep the unpacked frames and manifest")
+    p.add_argument("--keep-intermediate", action="store_true", help="keep unpacked frames and manifest")
     p.add_argument("--esd4d", type=Path, default=None, help="path to esd4d_burst")
     p.add_argument("--post", type=Path, default=None, help="path to post_replay")
     p.add_argument("--build", type=Path, default=Path(__file__).resolve().parent / "build" / "esd4d",
@@ -80,8 +86,7 @@ def find_binaries(args):
     esd, post = resolve_binary(esd), resolve_binary(post)
     for b in (esd, post):
         if not b.is_file():
-            fail(f"binary not found: {b}\nbuild locally (install_wsl.sh) or unpack a GitHub Actions "
-                 f"artifact and pass --build/--esd4d/--post")
+            fail(f"binary not found: {b}\nbuild locally or pass --build/--esd4d/--post")
     return esd, post
 
 
@@ -89,10 +94,20 @@ def unpack_burst(burst, workdir):
     if burst.is_dir():
         frames = sorted(burst.glob("*_f[0-9][0-9].dng"))
         if not frames:
-            fail(f"no _fNN.dng frames in {burst}")
+            zips = sorted(burst.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if zips:
+                return unpack_burst(zips[0], workdir)
+            subdirs = sorted([d for d in burst.iterdir() if d.is_dir()], key=lambda p: p.stat().st_mtime, reverse=True)
+            for d in subdirs:
+                frames = sorted(d.glob("*_f[0-9][0-9].dng"))
+                if frames:
+                    return frames
+            fail(f"no _fNN.dng frames found in {burst}")
         return frames
+
     if not burst.is_file():
         fail(f"burst archive not found: {burst}")
+
     with zipfile.ZipFile(burst) as zf:
         names = sorted(n for n in zf.namelist() if re.search(r"_f\d\d\.dng$", n, re.I))
         if len(names) < 2:
@@ -117,27 +132,54 @@ def read_frame(path, occurrence):
         raw = tf.asarray()
         if raw.ndim != 2 or raw.dtype != np.uint16:
             fail(f"{path.name}: expected a 16-bit single-plane CFA image")
+
         black = as_black_levels(tag_values(page, 50714)[0]) if tag_values(page, 50714) else [0.0] * 4
-        white = tag_values(page, 50717)
-        white = float(white[0]) if white else 65535.0
+
+        white_tag = tag_values(page, 50717)
+        if white_tag:
+            w_val = white_tag[0]
+            white = float(w_val[0] if isinstance(w_val, (list, tuple)) else w_val)
+        else:
+            white = 65535.0
+
         cfa = tag_values(page, 33422)
         cfa_code = CFA_CODES.get(tuple(cfa[0])) if cfa else None
-        iso = tag_values(page, 34855)
-        iso = int(iso[0]) if iso else 100
+
+        iso_tag = tag_values(page, 34855)
+        if iso_tag:
+            i_val = iso_tag[0]
+            iso = int(i_val[0] if isinstance(i_val, (list, tuple)) else i_val)
+        else:
+            iso = 100
+
         profiles = tag_values(page, 51041)
         description = tag_values(page, 270)
         description = description[0] if description else ""
-    if len(profiles) > 1 and occurrence is None:
-        fail(f"{path.name}: {len(profiles)} NoiseProfile tags; pass --noise-profile-occurrence "
-             f"(0 or 1). Using the wrong one skews denoising by orders of magnitude.")
+
     if profiles:
-        prof = profiles[occurrence or 0]
+        if len(profiles) > 1:
+            if occurrence is not None:
+                prof_idx = occurrence
+            else:
+                prof_idx = max(range(len(profiles)), key=lambda i: float(profiles[i][0]))
+                if "_f00" in path.name:
+                    print(f"[{path.name}] Обнаружено {len(profiles)} тега NoiseProfile:")
+                    for idx, p in enumerate(profiles):
+                        pairs = [float(x) for x in p]
+                        marker = " <== выбран по умолчанию" if idx == prof_idx else ""
+                        print(f"  [индекс {idx}]: S={pairs[0]:.4g}, O={pairs[1]:.4g} -> {pairs[:6]}{marker}")
+                    print("  (можно переопределить через --noise-profile-occurrence <0 или 1>)\n")
+            prof = profiles[prof_idx]
+        else:
+            prof = profiles[0]
+
         pairs = [float(x) for x in prof]
         if len(pairs) == 2:
             pairs *= 3
-        noise = (sum(pairs[0::2]) / 3.0, sum(pairs[1::2]) / 3.0)  # R/G/B average, single frame
+        noise = (sum(pairs[0::2]) / 3.0, sum(pairs[1::2]) / 3.0)
     else:
         noise = None
+
     layer = re.search(r"layerMpy=([\d.]+)", description)
     return dict(path=path, raw=raw, black=black, white=white, cfa=cfa_code, iso=iso,
                 noise=noise, layer=float(layer.group(1)) if layer else 1.0)
@@ -145,48 +187,70 @@ def read_frame(path, occurrence):
 
 def run(cmd, **kw):
     t0 = time.time()
-    # errors=replace: the Windows console codepage may mangle tool output.
     proc = subprocess.run([str(c) for c in cmd], capture_output=True, text=True,
                           encoding="utf-8", errors="replace", **kw)
     dt = (time.time() - t0) * 1000
     if proc.returncode:
+        err_msg = proc.stderr.strip() or proc.stdout.strip()
         sys.stderr.write(proc.stderr[-4000:])
-        fail(f"command failed ({dt:.0f} ms): {' '.join(str(c) for c in cmd)}")
+        fail(f"command failed ({dt:.0f} ms): {' '.join(str(c) for c in cmd)}\n[STDERR]: {err_msg}")
     return proc, dt
 
 
 def rgba_to_png(data, width, height, path):
     from PIL import Image
     plane = np.frombuffer(data, np.uint8)
-    if plane.size == width * height * 4:
-        shape = (height, width)
-    else:  # rotated 90/270 output
-        shape = (width, height)
+    shape = (height, width) if plane.size == width * height * 4 else (width, height)
     image = Image.frombytes("RGBA", shape[::-1], plane.tobytes())
     if path.suffix.lower() in (".jpg", ".jpeg"):
         image = image.convert("RGB")
-    image.save(path)
+    image.save(path, quality=95)
 
 
 def write_dng(output, pixels_u16, reference, description):
-    """Merged raw in the phone's stacked-DNG format: white 65535, black 0."""
+    """Merged raw in standard DNG format: white 65535, black 0."""
     with tifffile.TiffFile(reference) as tf:
-        source = {t.code: t for t in tf.pages[0].tags.values()}
-        tags = {code: (int(t.dtype), t.count, t.value) for code, t in source.items()}
-        # Layout, strip and provenance tags are regenerated; the single-frame
-        # noise profile no longer describes the merged image.
+        page = tf.pages[0]
+        source = {t.code: t for t in page.tags.values()}
+
         for code in [254, 256, 257, 258, 259, 262, 270, 273, 277, 278, 279, 282, 283, 284,
                      296, 305, 330, 34665, 34853, 51041, 33434, 33437, 34855, 36864, 36867,
                      36868, 37386]:
-            tags.pop(code, None)
-        tags[50706] = (1, 4, b"\x01\x04\x00\x00")  # DNGVersion
-        tags[50707] = (1, 4, b"\x01\x03\x00\x00")  # DNGBackwardVersion
-        tags[50714] = (3, 4, (0, 0, 0, 0))         # BlackLevel
-        tags[50717] = (4, 1, 65535)                # WhiteLevel (FAKE_WL)
-        extras = [(code, *item, False) for code, item in sorted(tags.items())]
-        tifffile.imwrite(output, pixels_u16, photometric=32803, metadata=None, software="photon-replay-kit",
-                         description=description, compression=None, rowsperstrip=pixels_u16.shape[0],
-                         extratags=extras)
+            source.pop(code, None)
+
+        extras = [
+            (254, 4, 1, 0, False),                       # NewSubFileType = 0 (full-res raw)
+            (50706, 1, 4, b"\x01\x04\x00\x00", False),   # DNGVersion 1.4
+            (50707, 1, 4, b"\x01\x03\x00\x00", False),   # DNGBackwardVersion 1.3
+            (50714, 4, 4, (0, 0, 0, 0), False),          # BlackLevel: 0
+            (50717, 4, 1, 65535, False),                 # WhiteLevel: 65535
+        ]
+
+        for code, t in source.items():
+            if code in (50706, 50707, 50714, 50717):
+                continue
+            val = t.value
+            dtype = int(t.dtype)
+            count = t.count
+
+            if dtype in (5, 10) and isinstance(val, (tuple, list)):
+                if len(val) == count * 2:
+                    val = tuple((val[i * 2], val[i * 2 + 1]) for i in range(count))
+
+            extras.append((code, dtype, count, val, False))
+
+        extras.sort(key=lambda x: x[0])
+        tifffile.imwrite(
+            output,
+            pixels_u16,
+            photometric=32803,
+            metadata=None,
+            software="photon-replay-kit",
+            description=description,
+            compression=None,
+            rowsperstrip=pixels_u16.shape[0],
+            extratags=extras
+        )
 
 
 def main():
@@ -205,17 +269,19 @@ def main():
     h, w = ref["raw"].shape
     for f in frames:
         if f["raw"].shape != (h, w):
-            fail(f"{f['path'].name}: frame size differs from the reference")
+            fail(f"{f['path'].name}: frame size differs from reference")
+
     cfa = args.cfa if args.cfa is not None else ref["cfa"]
     if cfa is None:
         fail("CFAPattern tag missing; pass --cfa 0..3 (0=RGGB 1=GRBG 2=GBRG 3=BGGR)")
     noise_s, noise_o = args.noise if args.noise else ref["noise"] or (0.0, 0.0)
 
-    print(f"burst   : {len(frames)} frames, {w}x{h}, CFA {CFA_NAMES[cfa]}, "
+    print(f"burst   : {len(frames)} frames, {w}x{h}, CFA {CFA_NAMES[cfa]} ({cfa}), "
           f"white {ref['white']:.0f}, black {min(ref['black']):.1f}..{max(ref['black']):.1f}")
     print(f"noise   : S={noise_s:.6g} O={noise_o:.6g} (single-frame, raw DN; "
           f"{'overridden' if args.noise else 'from EXIF NoiseProfile'})")
 
+    # 1. Запуск ESD4D burst merge (Vulkan)
     manifest = [f"{w} {h} {cfa} {ref['white']:.0f} {ref['black'][0]:.4g} {ref['black'][1]:.4g} "
                 f"{ref['black'][2]:.4g} {ref['black'][3]:.4g} {noise_s:.9g} {noise_o:.9g} {args.motion}"]
     for f in frames:
@@ -244,17 +310,49 @@ def main():
     m32 = merged.astype(np.float32)
     print(f"merged  : range [{m32.min():.4f}, {m32.max():.4f}], mean {m32.mean():.4f}")
 
-    # Post expects the stacking noise model (single frame / frame count), raw DN.
+    # 2. Извлечение ColorMatrix1 из DNG
+    matrix_csv = None
+    if args.matrix:
+        matrix_csv = args.matrix
+    else:
+        with tifffile.TiffFile(ref["path"]) as tf:
+            cmatrix_tag = tf.pages[0].tags.get(50721)
+            if cmatrix_tag:
+                vals = cmatrix_tag.value
+                m_floats = [vals[i * 2] / vals[i * 2 + 1] for i in range(9)]
+                matrix_csv = ",".join(f"{x:.6f}" for x in m_floats)
+
+    # 3. Извлечение AsShotNeutral (баланс белого сенсора) из DNG
+    white_csv = None
+    if args.white:
+        white_csv = args.white
+    else:
+        with tifffile.TiffFile(ref["path"]) as tf:
+            neutral_tag = tf.pages[0].tags.get(50728)
+            if neutral_tag:
+                n = neutral_tag.value
+                wb_r = n[1] / n[0]
+                wb_g = n[3] / n[2]
+                wb_b = n[5] / n[4]
+                white_csv = f"{wb_r / wb_g:.6f},1.000000,{wb_b / wb_g:.6f}"
+
+    # 4. Запуск нативного post_replay (Vulkan: AMaZE demosaic, SmartNR, tone pipeline)
     post_s, post_o = (args.noise if args.noise else (noise_s / len(frames), noise_o / len(frames)))
     post_cmd = [post, "sdr", w, h, 16, "merged.f16", "out.rgba8", f"{post_s:.9g}", f"{post_o:.9g}",
                 "--cfa", cfa, "--pipeline-cache", cache]
+    if white_csv:
+        post_cmd += ["--white", white_csv]
+    if matrix_csv:
+        post_cmd += ["--matrix", matrix_csv]
     if args.tone:
         post_cmd += ["--tone", args.tone]
     if args.rotation is not None:
         post_cmd += ["--rotation", args.rotation]
+
     proc, post_ms = run(post_cmd, cwd=workdir)
     print(f"post    : {proc.stdout.strip()}")
 
+    # 5. Сохранение DNG и JPG
     dng_path = args.out / f"{stem}_replay.dng"
     jpg_path = args.out / f"{stem}_replay.jpg"
     write_dng(dng_path, np.rint(np.clip(m32, 0, 1) * 65535).astype("<u2").reshape(h, w),
@@ -264,6 +362,10 @@ def main():
     if args.gainmap:
         gain_cmd = [post, "gainmap", w, h, 16, "merged.f16", "gain.rgba8", f"{post_s:.9g}",
                     f"{post_o:.9g}", "--cfa", cfa, "--pipeline-cache", cache]
+        if white_csv:
+            gain_cmd += ["--white", white_csv]
+        if matrix_csv:
+            gain_cmd += ["--matrix", matrix_csv]
         if args.tone:
             gain_cmd += ["--tone", args.tone]
         if args.rotation is not None:
@@ -276,11 +378,13 @@ def main():
                    noise=dict(source="override" if args.noise else "exif", s=noise_s, o=noise_o),
                    post_noise=dict(s=post_s, o=post_o),
                    applied_noise={k: float(v) for k, v in applied.items()},
-                   merge_strength=args.merge_strength, tunables=str(args.tunables) if args.tunables else None)
+                   merge_strength=args.merge_strength, tone=args.tone,
+                   tunables=str(args.tunables) if args.tunables else None)
     (args.out / f"{stem}_report.json").write_text(json.dumps(summary, indent=2))
 
     if not args.keep_intermediate:
         shutil.rmtree(workdir)
+
     print(f"output  : {dng_path.name}, {jpg_path.name}"
           + (f", {stem}_gain.png" if args.gainmap else "")
           + f", {stem}_report.json")

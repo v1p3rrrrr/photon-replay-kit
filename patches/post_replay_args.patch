@@ -1,5 +1,5 @@
 diff --git a/app/src/main/cpp/postpipeline/tools/replay.cpp b/app/src/main/cpp/postpipeline/tools/replay.cpp
-index 0f9c78b..01dcfa2 100644
+index 0f9c78b..4b38d12 100644
 --- a/app/src/main/cpp/postpipeline/tools/replay.cpp
 +++ b/app/src/main/cpp/postpipeline/tools/replay.cpp
 @@ -27,7 +27,8 @@ int main(int argc, char** argv) try {
@@ -8,26 +8,33 @@ index 0f9c78b..01dcfa2 100644
              "curve|new|off] [--rotation degrees] [--matrix csv] [--pipeline-cache dir]\n"
 -            "post_replay amaze|mono|quad|legacy WIDTH HEIGHT TILE calibrated.f32 out.rgba16f [noiseS noiseO] [--pipeline-cache dir]");
 +            "post_replay amaze|mono|quad|legacy WIDTH HEIGHT TILE calibrated.f32 out.rgba16f [noiseS noiseO] [--pipeline-cache dir]\n"
-+            "sdr/gainmap also accept: [--cfa 0..3] [--pref key=value] (repeatable)");
++            "sdr/gainmap also accept: [--cfa 0..3] [--white r,g,b] [--pref key=value] (repeatable)");
      const std::string mode = argv[1];
      Size size{std::stoi(argv[2]), std::stoi(argv[3])};
      if (size.x <= 0 || size.y <= 0)
-@@ -47,6 +48,7 @@ int main(int argc, char** argv) try {
+@@ -47,6 +48,8 @@ int main(int argc, char** argv) try {
      }
      std::filesystem::path pipelineCache;
      PostPipelineSettings::Preferences preferences;
 +    int cfaPattern = 3; // deterministic default shared with PostPipelineReplayTest
++    float whitePoint[3] = {.51f, 1.f, .72f};
      while (arg < argc) {
          std::string option = argv[arg++];
          if (arg == argc)
-@@ -56,7 +58,14 @@ int main(int argc, char** argv) try {
+@@ -56,7 +59,19 @@ int main(int argc, char** argv) try {
              preferences["pref_tunable_postpipeline_tonepipeline"] = value;
          else if (option == "--pipeline-cache")
              pipelineCache = value;
 -        else if (option == "--rotation")
 +        else if (option == "--cfa")
 +            cfaPattern = std::stoi(value);
-+        else if (option == "--pref") {
++        else if (option == "--white") {
++            std::istringstream input(value);
++            std::string item;
++            int i = 0;
++            while (std::getline(input, item, ',') && i < 3)
++                whitePoint[i++] = std::stof(item);
++        } else if (option == "--pref") {
 +            const auto separator = value.find('=');
 +            if (separator == std::string::npos)
 +                throw std::invalid_argument("--pref expects key=value");
@@ -36,14 +43,15 @@ index 0f9c78b..01dcfa2 100644
              settings.display.rotationDegrees = std::stoi(value);
          else if (option == "--matrix") {
              std::istringstream input(value);
-@@ -75,7 +84,9 @@ int main(int argc, char** argv) try {
+@@ -75,8 +90,10 @@ int main(int argc, char** argv) try {
      std::vector<uint32_t> pixels;
      if (mode == "sdr" || mode == "gainmap") {
          // Deterministic camera parameters shared with PostPipelineReplayTest.
 -        settings.bayer.cfaPattern = 3;
+-        linear.whitePoint = {.51f, 1.f, .72f};
 +        if (cfaPattern < 0 || cfaPattern > 3)
 +            throw std::invalid_argument("--cfa expects 0..3");
 +        settings.bayer.cfaPattern = cfaPattern;
-         linear.whitePoint = {.51f, 1.f, .72f};
++        linear.whitePoint = {whitePoint[0], whitePoint[1], whitePoint[2]};
          SdrImage gain;
          auto input = readImage<uint16_t>(argv[5], count);
