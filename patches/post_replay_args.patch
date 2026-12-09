@@ -1,5 +1,58 @@
+diff --git a/app/src/main/cpp/esd4d/tools/burst_replay.cpp b/app/src/main/cpp/esd4d/tools/burst_replay.cpp
+index 4b19d20..a831c4e 100644
+--- a/app/src/main/cpp/esd4d/tools/burst_replay.cpp
++++ b/app/src/main/cpp/esd4d/tools/burst_replay.cpp
+@@ -52,14 +52,16 @@ int main(int argc, char** argv) try {
+     else
+         throw std::runtime_error("Unknown or unavailable matcher: " + motion);
+     bool fixedNoise = false;
++    std::filesystem::path exportKernelsPath;
+     for (int i = 3; i < argc; ++i) {
+         std::string flag = argv[i];
+         if (flag == "--fixed-noise") fixedNoise = true;
+         else if (flag == "--tunables" && i + 1 < argc) {
+             std::ifstream settings(argv[++i]);
+             if (!settings) throw std::runtime_error("Cannot open tunables file: " + std::string(argv[i]));
+             photon::tuning::inject(options.tunables, settings);
+         } else if (flag == "--pipeline-cache" && i + 1 < argc) options.pipelineCacheDirectory = argv[++i];
+         else if (flag == "--merge-strength" && i + 1 < argc) options.mergeStrength = std::stof(argv[++i]);
++        else if (flag == "--export-kernels" && i + 1 < argc) exportKernelsPath = argv[++i];
+         else throw std::runtime_error("Invalid option: " + flag);
+     }
+@@ -99,6 +101,31 @@ int main(int argc, char** argv) try {
+     out.write(reinterpret_cast<const char*>(result.normalizedBayer.data()),
+               result.normalizedBayer.size() * 2);
+     out.close();
++    if (!exportKernelsPath.empty()) {
++        std::ofstream kout(exportKernelsPath, std::ios::binary);
++        kout.exceptions(std::ios::badbit | std::ios::failbit);
++        std::int32_t kw = result.geometry.kernelWidth, kh = result.geometry.kernelHeight;
++        std::uint64_t ksize = result.kernelMap.size();
++        std::int32_t hasSupport = result.denoiseSupport ? 1 : 0;
++        kout.write(reinterpret_cast<const char*>(&kw), sizeof(kw));
++        kout.write(reinterpret_cast<const char*>(&kh), sizeof(kh));
++        kout.write(reinterpret_cast<const char*>(&ksize), sizeof(ksize));
++        kout.write(reinterpret_cast<const char*>(&result.kernelSigma), sizeof(result.kernelSigma));
++        if (ksize > 0)
++            kout.write(reinterpret_cast<const char*>(result.kernelMap.data()), ksize * sizeof(std::uint32_t));
++        kout.write(reinterpret_cast<const char*>(&hasSupport), sizeof(hasSupport));
++        if (hasSupport) {
++            const auto& sup = *result.denoiseSupport;
++            std::uint64_t esize = sup.effective.size();
++            kout.write(reinterpret_cast<const char*>(&sup.width), sizeof(sup.width));
++            kout.write(reinterpret_cast<const char*>(&sup.height), sizeof(sup.height));
++            kout.write(reinterpret_cast<const char*>(&sup.frames), sizeof(sup.frames));
++            kout.write(reinterpret_cast<const char*>(sup.singleFrameNoise.data()), 2 * sizeof(float));
++            kout.write(reinterpret_cast<const char*>(&esize), sizeof(esize));
++            if (esize > 0)
++                kout.write(reinterpret_cast<const char*>(sup.effective.data()), esize * sizeof(float));
++        }
++    }
+     std::cout << "Noise S=" << result.appliedNoise.s << " O=" << result.appliedNoise.o << "\n";
+ } catch (const std::exception& error) {
+     std::cerr << error.what() << '\n';
 diff --git a/app/src/main/cpp/postpipeline/tools/replay.cpp b/app/src/main/cpp/postpipeline/tools/replay.cpp
-index 0f9c78b..4a82c91 100644
+index 0f9c78b..9b41e12 100644
 --- a/app/src/main/cpp/postpipeline/tools/replay.cpp
 +++ b/app/src/main/cpp/postpipeline/tools/replay.cpp
 @@ -27,7 +27,8 @@ int main(int argc, char** argv) try {
@@ -8,7 +61,7 @@ index 0f9c78b..4a82c91 100644
              "curve|new|off] [--rotation degrees] [--matrix csv] [--pipeline-cache dir]\n"
 -            "post_replay amaze|mono|quad|legacy WIDTH HEIGHT TILE calibrated.f32 out.rgba16f [noiseS noiseO] [--pipeline-cache dir]");
 +            "post_replay amaze|mono|quad|legacy WIDTH HEIGHT TILE calibrated.f32 out.rgba16f [noiseS noiseO] [--pipeline-cache dir]\n"
-+            "sdr/gainmap also accept: [--cfa 0..3] [--white r,g,b] [--sharpness f] [--saturation f] [--contrast f] [--shadows f] [--pref key=value]");
++            "sdr/gainmap also accept: [--cfa 0..3] [--white r,g,b] [--sharpness f] [--saturation f] [--contrast f] [--shadows f] [--kernels file] [--gainmap-file file] [--pref key=value]");
      const std::string mode = argv[1];
      Size size{std::stoi(argv[2]), std::stoi(argv[3])};
      if (size.x <= 0 || size.y <= 0)
@@ -22,7 +75,7 @@ index 0f9c78b..4a82c91 100644
      while (arg < argc) {
          std::string option = argv[arg++];
          if (arg == argc)
-@@ -56,7 +60,28 @@ int main(int argc, char** argv) try {
+@@ -56,7 +60,67 @@ int main(int argc, char** argv) try {
              preferences["pref_tunable_postpipeline_tonepipeline"] = value;
          else if (option == "--pipeline-cache")
              pipelineCache = value;
@@ -48,11 +101,50 @@ index 0f9c78b..4a82c91 100644
 +            settings.tone.contrast = std::stof(value);
 +        else if (option == "--shadows")
 +            settings.tone.shadows = std::stof(value);
-+        else if (option == "--rotation")
++        else if (option == "--kernels") {
++            std::ifstream kin(value, std::ios::binary);
++            if (!kin) throw std::invalid_argument("Cannot open kernels file: " + value);
++            std::int32_t kw = 0, kh = 0, hasSupport = 0;
++            std::uint64_t ksize = 0;
++            kin.read(reinterpret_cast<char*>(&kw), sizeof(kw));
++            kin.read(reinterpret_cast<char*>(&kh), sizeof(kh));
++            kin.read(reinterpret_cast<char*>(&ksize), sizeof(ksize));
++            kin.read(reinterpret_cast<char*>(&settings.kernelSigma), sizeof(settings.kernelSigma));
++            settings.kernelMap.size = {kw, kh};
++            settings.kernelMap.pixels.resize(ksize);
++            if (ksize > 0)
++                kin.read(reinterpret_cast<char*>(settings.kernelMap.pixels.data()), ksize * sizeof(std::uint32_t));
++            kin.read(reinterpret_cast<char*>(&hasSupport), sizeof(hasSupport));
++            if (hasSupport) {
++                auto sup = std::make_shared<photon::DenoiseSupport>();
++                std::uint64_t esize = 0;
++                kin.read(reinterpret_cast<char*>(&sup->width), sizeof(sup->width));
++                kin.read(reinterpret_cast<char*>(&sup->height), sizeof(sup->height));
++                kin.read(reinterpret_cast<char*>(&sup->frames), sizeof(sup->frames));
++                kin.read(reinterpret_cast<char*>(sup->singleFrameNoise.data()), 2 * sizeof(float));
++                kin.read(reinterpret_cast<char*>(&esize), sizeof(esize));
++                sup->effective.resize(esize);
++                if (esize > 0)
++                    kin.read(reinterpret_cast<char*>(sup->effective.data()), esize * sizeof(float));
++                settings.denoiseSupport = std::move(sup);
++            }
++            if (!kin) throw std::runtime_error("Failed to read kernels file");
++        } else if (option == "--gainmap-file") {
++            std::ifstream gin(value, std::ios::binary);
++            if (!gin) throw std::invalid_argument("Cannot open gainmap file: " + value);
++            std::int32_t gw = 0, gh = 0;
++            gin.read(reinterpret_cast<char*>(&gw), sizeof(gw));
++            gin.read(reinterpret_cast<char*>(&gh), sizeof(gh));
++            if (gw < 1 || gh < 1) throw std::invalid_argument("Invalid gainmap dimensions");
++            settings.bayer.mapSize = {gw, gh};
++            settings.bayer.gainMap.resize(std::size_t(gw) * gh * 2);
++            gin.read(reinterpret_cast<char*>(settings.bayer.gainMap.data()), settings.bayer.gainMap.size() * sizeof(std::uint32_t));
++            if (!gin) throw std::runtime_error("Failed to read gainmap file");
++        } else if (option == "--rotation")
              settings.display.rotationDegrees = std::stoi(value);
          else if (option == "--matrix") {
              std::istringstream input(value);
-@@ -75,8 +100,10 @@ int main(int argc, char** argv) try {
+@@ -75,8 +139,10 @@ int main(int argc, char** argv) try {
      std::vector<uint32_t> pixels;
      if (mode == "sdr" || mode == "gainmap") {
          // Deterministic camera parameters shared with PostPipelineReplayTest.

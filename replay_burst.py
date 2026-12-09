@@ -18,6 +18,7 @@ import argparse
 import json
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -168,48 +169,223 @@ def parse_neutral(page):
     return np.array([r / g, 1.0, b / g], dtype=np.float64)
 
 
+# Константы и таблицы стандартных источников света из Converter.java
+D50_XYZ = np.array([0.9642, 1.0000, 0.8249], dtype=np.float64)
+
+XYZ_TO_PROPHOTO = np.array([
+    [ 1.345753, -0.255603, -0.051025],
+    [-0.544426,  1.508096,  0.020472],
+    [ 0.000000,  0.000000,  1.211968],
+], dtype=np.float64)
+
+PROPHOTO_TO_XYZ = np.array([
+    [0.797779, 0.135213, 0.031303],
+    [0.288000, 0.711900, 0.000100],
+    [0.000000, 0.000000, 0.825105],
+], dtype=np.float64)
+
+XYZ_D50_TO_SRGB = np.array([
+    [ 3.1338561, -1.6168667, -0.4906146],
+    [-0.9787684,  1.9161415,  0.0334540],
+    [ 0.0719453, -0.2289914,  1.4052427],
+], dtype=np.float64)
+
+STANDARD_ILLUMINANTS = {
+    1: 6504, 2: 4230, 3: 2856, 4: 5500, 9: 5500, 10: 6500, 11: 7500,
+    12: 6430, 13: 5000, 14: 4230, 15: 3450, 17: 2856, 18: 4874,
+    19: 6774, 20: 5503, 21: 6504, 22: 7504, 23: 5003, 24: 3200,
+}
+
+
+def normalize_fm(m):
+    """Converter.normalizeFM: нормирует строки матрицы так, чтобы [1, 1, 1] переходил в D50_XYZ."""
+    xyz = m @ np.ones(3, dtype=np.float64)
+    xyz = np.where(np.abs(xyz) > 1e-9, xyz, 1.0)
+    return np.diag(D50_XYZ / xyz) @ m
+
+
+def read_matrix_tag(page, code):
+    tag = page.tags.get(code)
+    if not tag:
+        return None
+    vals = parse_rationals(tag.value)
+    if len(vals) < 9:
+        return None
+    mat = np.array(vals[:9], dtype=np.float64).reshape(3, 3)
+    if np.any(np.sum(np.abs(mat), axis=1) == 0.0):
+        return None
+    return mat
+
+
+def find_dng_interpolation_factor(ref1, ref2, cc1, cc2, cm1_norm, cm2_norm, neutral):
+    """Точный перенос Converter.findDngInterpolationFactor из Converter.java."""
+    t1 = STANDARD_ILLUMINANTS.get(ref1, -1)
+    t2 = STANDARD_ILLUMINANTS.get(ref2, -1)
+    if t1 == -1 or t2 == -1 or t1 == t2:
+        return 0.0
+
+    xyz_to_cam1 = cc1 @ cm1_norm
+    xyz_to_cam2 = cc2 @ cm2_norm
+    lower = float(min(t1, t2))
+    upper = float(max(t1, t2))
+
+    factor = 0.5
+    old_factor = factor
+    for _ in range(30):
+        interp_xyz_to_cam = xyz_to_cam1 * (1.0 - factor) + xyz_to_cam2 * factor
+        try:
+            inv_xyz_to_cam = np.linalg.inv(interp_xyz_to_cam)
+        except np.linalg.LinAlgError:
+            break
+        guess = inv_xyz_to_cam @ neutral
+        s = float(guess[0] + guess[1] + guess[2])
+        x, y = (guess[0] / s, guess[1] / s) if s > 1e-9 else (0.3127, 0.3290)
+        denom = y - 0.1858
+        if abs(denom) < 1e-9:
+            denom = -1e-9 if denom < 0 else 1e-9
+        n = (x - 0.332) / denom
+        cct = -449.0 * (n ** 3) + 3525.0 * (n ** 2) - 6823.3 * n + 5520.33
+
+        if cct <= lower:
+            new_f = 1.0
+        elif cct >= upper:
+            new_f = 0.0
+        else:
+            new_f = (1.0 / cct - 1.0 / upper) / (1.0 / lower - 1.0 / upper)
+        if lower == t1:
+            new_f = 1.0 - new_f
+
+        factor = 0.5 * (new_f + old_factor)
+        if abs(old_factor - factor) <= 0.0001:
+            break
+        old_factor = factor
+    return factor
+
 def compute_color_matrix(page, neutral):
-    """Compute Camera_unbalanced -> sRGB matrix with baked-in AsShotNeutral (Bradford)."""
-    cmatrix_tag = page.tags.get(50721)  # ColorMatrix1
-    if not cmatrix_tag:
+    """Точный перенос Parameters.ReCalcColor + Converter.calculateCameraToXYZD50Transform."""
+    cm1 = read_matrix_tag(page, 50721)  # ColorMatrix1
+    if cm1 is None:
         return None
-    cm1_vals = parse_rationals(cmatrix_tag.value)
-    if len(cm1_vals) < 9:
-        return None
-    cm1 = np.array(cm1_vals[:9], dtype=np.float64).reshape(3, 3)
+    cm2 = read_matrix_tag(page, 50722)  # ColorMatrix2
+    if cm2 is None:
+        cm2 = cm1.copy()
 
-    calib_tag = page.tags.get(50723)  # CameraCalibration1
-    if calib_tag:
-        cc1_vals = parse_rationals(calib_tag.value)
-        if len(cc1_vals) >= 9:
-            cm1 = np.array(cc1_vals[:9], dtype=np.float64).reshape(3, 3) @ cm1
+    cc1 = read_matrix_tag(page, 50723)  # CameraCalibration1
+    if cc1 is None:
+        cc1 = np.eye(3, dtype=np.float64)
+    cc2 = read_matrix_tag(page, 50724)  # CameraCalibration2
+    if cc2 is None:
+        cc2 = cc1.copy()
 
+    fm1 = read_matrix_tag(page, 50964)  # ForwardMatrix1
+    fm2 = read_matrix_tag(page, 50965)  # ForwardMatrix2
+    if fm1 is None and fm2 is None:
+        try:
+            fm1 = np.linalg.inv(cm1)
+            fm2 = np.linalg.inv(cm2)
+        except np.linalg.LinAlgError:
+            return None
+    elif fm1 is None:
+        fm1 = fm2.copy()
+    elif fm2 is None:
+        fm2 = fm1.copy()
+
+    fm1_norm = normalize_fm(fm1)
+    fm2_norm = normalize_fm(fm2)
+    cm1_norm = normalize_fm(cm1)
+    cm2_norm = normalize_fm(cm2)
+
+    cam_neutral = neutral if (neutral is not None and np.all(neutral > 0)) else np.ones(3, dtype=np.float64)
+
+    ref1_tag = page.tags.get(50778)  # CalibrationIlluminant1
+    ref2_tag = page.tags.get(50779)  # CalibrationIlluminant2
+    ref1 = int(ref1_tag.value) if ref1_tag else 17  # 17 = Standard Light A (2856K)
+    ref2 = int(ref2_tag.value) if ref2_tag else (21 if page.tags.get(50722) else ref1)  # 21 = D65
+
+    factor = find_dng_interpolation_factor(ref1, ref2, cc1, cc2, cm1_norm, cm2_norm, cam_neutral)
+
+    interp_cc = cc1 * (1.0 - factor) + cc2 * factor
     try:
-        inv_cm1 = np.linalg.inv(cm1)
+        inv_interp_cc = np.linalg.inv(interp_cc)
     except np.linalg.LinAlgError:
-        return None
+        inv_interp_cc = np.eye(3, dtype=np.float64)
 
-    XYZ_D65 = np.array([0.95047, 1.00000, 1.08883])
-    XYZ_TO_sRGB = np.array([
-        [ 3.2404542, -1.5371385, -0.4985314],
-        [-0.9692660,  1.8760108,  0.0415560],
-        [ 0.0556434, -0.2040259,  1.0572252]
-    ])
-    BRADFORD = np.array([
-        [ 0.8951000,  0.2664000, -0.1614000],
-        [-0.7502000,  1.7135000,  0.0367000],
-        [ 0.0389000, -0.0685000,  1.0296000]
-    ])
+    ref_neutral = np.maximum(inv_interp_cc @ cam_neutral, 1e-6)
+    max_neutral = float(np.max(ref_neutral))
+    d_mat = np.diag(max_neutral / ref_neutral)
 
-    if neutral is not None and np.all(neutral > 0):
-        xyz_src = inv_cm1 @ neutral
-        adapt = np.linalg.inv(BRADFORD) @ np.diag((BRADFORD @ XYZ_D65) / (BRADFORD @ xyz_src)) @ BRADFORD
-        m_total = XYZ_TO_sRGB @ adapt @ inv_cm1
-    else:
-        m_total = XYZ_TO_sRGB @ inv_cm1
+    interp_fm = fm1_norm * (1.0 - factor) + fm2_norm * factor
+    sensor_to_xyz = interp_fm @ (d_mat @ inv_interp_cc)
+
+    sensor_to_prophoto = XYZ_TO_PROPHOTO @ sensor_to_xyz
+    prophoto_to_srgb = XYZ_D50_TO_SRGB @ PROPHOTO_TO_XYZ
+    m_total = prophoto_to_srgb @ sensor_to_prophoto
 
     return ",".join(f"{x:.6f}" for x in m_total.flatten())
 
+def extract_dng_gainmap(page, cfa_code, out_path):
+    """Извлекает 2D-карту виньетирования (GainMap, Opcode 9) из тега OpcodeList2 (51009) в формат RGBA16F."""
+    tag = page.tags.get(51009)  # OpcodeList2
+    if not tag or not tag.value:
+        return None
+    raw = bytes(tag.value) if not isinstance(tag.value, (bytes, bytearray)) else tag.value
+    if len(raw) < 4:
+        return None
+
+    num_opcodes = struct.unpack_from(">I", raw, 0)[0]
+    offset = 4
+    single_planes = {}
+    grid_h = grid_w = None
+
+    # Порядок цветов в 2x2 окне Байера (0=R, 1=G, 2=B)
+    cfa_pattern = {0: (0, 1, 1, 2), 1: (1, 0, 2, 1), 2: (1, 2, 0, 1), 3: (2, 1, 1, 0)}.get(cfa_code, (0, 1, 1, 2))
+
+    for _ in range(num_opcodes):
+        if offset + 16 > len(raw):
+            break
+        opcode_id, _ver, _flags, size = struct.unpack_from(">4I", raw, offset)
+        offset += 16
+        if offset + size > len(raw):
+            break
+        body = raw[offset : offset + size]
+        offset += size
+
+        if opcode_id != 9 or size < 76:  # 9 = GainMap
+            continue
+        top, left, _bottom, _right, _plane, _planes, _rp, _cp, map_v, map_h = struct.unpack_from(">10I", body, 0)
+        map_planes = struct.unpack_from(">I", body, 72)[0]
+        count = map_v * map_h * map_planes
+        if 76 + count * 4 > len(body) or map_v < 1 or map_h < 1:
+            continue
+        floats = np.frombuffer(body, dtype=">f4", count=count, offset=76).astype(np.float32)
+
+        if map_planes == 4:
+            grid = floats.reshape(map_v, map_h, 4)
+            out_path.write_bytes(struct.pack("<ii", map_h, map_v) + np.ascontiguousarray(grid, dtype="<f2").tobytes())
+            return map_h, map_v
+        if map_planes == 1:
+            grid_h, grid_w = map_v, map_h
+            site = (top % 2) * 2 + (left % 2)
+            single_planes[site] = floats.reshape(map_v, map_h)
+
+    if len(single_planes) == 4 and grid_h and grid_w:
+        # Собираем 4 плоскости Байера в канонический порядок (R, G1, G2, B)
+        r_plane = g1_plane = g2_plane = b_plane = None
+        for site in range(4):
+            color = cfa_pattern[site]
+            if color == 0:
+                r_plane = single_planes[site]
+            elif color == 2:
+                b_plane = single_planes[site]
+            elif g1_plane is None:
+                g1_plane = single_planes[site]
+            else:
+                g2_plane = single_planes[site]
+        if all(p is not None for p in (r_plane, g1_plane, g2_plane, b_plane)):
+            grid = np.stack([r_plane, g1_plane, g2_plane, b_plane], axis=-1)
+            out_path.write_bytes(struct.pack("<ii", grid_w, grid_h) + np.ascontiguousarray(grid, dtype="<f2").tobytes())
+            return grid_w, grid_h
+    return None
 
 def read_frame(path, occurrence):
     with tifffile.TiffFile(path) as tf:
@@ -444,7 +620,7 @@ def main():
         manifest.append(f'"{plane.name}" u16 {f["layer"]:.6g} {f["iso"]}')
     (workdir / "manifest.txt").write_text("\n".join(manifest) + "\n")
 
-    merge_cmd = [esd, "manifest.txt", "merged.f16", "--pipeline-cache", cache]
+    merge_cmd = [esd, "manifest.txt", "merged.f16", "--pipeline-cache", cache, "--export-kernels", "kernels.bin"]
     if args.merge_strength is not None:
         merge_cmd += ["--merge-strength", f"{args.merge_strength}"]
     if args.tunables:
@@ -463,12 +639,15 @@ def main():
     m32 = merged.astype(np.float32)
     print(f"merged  : range [{m32.min():.4f}, {m32.max():.4f}], mean {m32.mean():.4f}")
 
-    # 2. Извлечение калибровки цвета (AsShotNeutral и Camera->sRGB) из DNG
+    # 2. Извлечение калибровки цвета (AsShotNeutral, Camera->sRGB) и карты виньетирования (GainMap) из DNG
     with tifffile.TiffFile(ref["path"]) as tf:
         page = tf.pages[0]
         neutral = parse_neutral(page)
         white_csv = args.white or (f"{neutral[0]:.6f},1.000000,{neutral[2]:.6f}" if neutral is not None else None)
         matrix_csv = args.matrix or compute_color_matrix(page, neutral)
+        gainmap_dims = extract_dng_gainmap(page, cfa, workdir / "gainmap.bin")
+    if gainmap_dims:
+        print(f"gainmap : {gainmap_dims[0]}x{gainmap_dims[1]} lens shading grid from DNG OpcodeList2")
 
     # 3. Нативный запуск post_replay (Vulkan: AMaZE demosaic, SmartNR, tone pipeline)
     # На телефоне после ESD4D используется вычисленный appliedNoise (NoiseModeler.baseModel),
@@ -481,6 +660,10 @@ def main():
 
     post_cmd = [post, "sdr", w, h, 16, "merged.f16", "out.rgba8", f"{post_s:.9g}", f"{post_o:.9g}",
                 "--cfa", cfa, "--pipeline-cache", cache]
+    if (workdir / "kernels.bin").is_file():
+        post_cmd += ["--kernels", "kernels.bin"]
+    if (workdir / "gainmap.bin").is_file():
+        post_cmd += ["--gainmap-file", "gainmap.bin"]
     if white_csv:
         post_cmd += ["--white", white_csv]
     if matrix_csv:
@@ -513,6 +696,10 @@ def main():
     if args.gainmap:
         gain_cmd = [post, "gainmap", w, h, 16, "merged.f16", "gain.rgba8", f"{post_s:.9g}",
                     f"{post_o:.9g}", "--cfa", cfa, "--pipeline-cache", cache]
+        if (workdir / "kernels.bin").is_file():
+            post_cmd += ["--kernels", "kernels.bin"]
+        if (workdir / "gainmap.bin").is_file():
+            post_cmd += ["--gainmap-file", "gainmap.bin"]
         if white_csv:
             gain_cmd += ["--white", white_csv]
         if matrix_csv:
