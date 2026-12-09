@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>PhotonCamera Studio · Replay</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<div class="topbar">
+  <div class="brand">
+    <div class="brand-dot"></div>
+    <h1>PhotonCamera Replay Studio</h1>
+    <span id="schema_badge" class="badge accent">Загрузка схемы…</span>
+    <span id="save_ind" class="save-ind">✓ Сохранено на диск</span>
+  </div>
+  <div class="top-actions">
+    <button class="btn-ghost" id="btn_only_mod" onclick="toggleOnlyModified()">Изменённые: <span id="mod_count">0</span></button>
+    <button class="btn-ghost" onclick="resetAllTunables()">Сбросить все</button>
+    <button class="btn-ghost" onclick="refreshSchema()">🔄 Обновить схему</button>
+  </div>
+</div>
+
+<div class="workspace">
+  <!-- LEFT: Presets & Settings -->
+  <div class="panel">
+    <div class="preset-bar">
+      <label>Пресеты (presets/):</label>
+      <select id="preset_select" class="preset-select" onchange="onPresetSelected()"></select>
+      <button class="btn-ghost" onclick="applySelectedPreset()" title="Загрузить выбранный пресет">Загрузить</button>
+      <input type="text" id="preset_name" class="preset-input" placeholder="Имя нового пресета…">
+      <button class="btn-ghost" onclick="saveCurrentAsPreset()" title="Сохранить текущие настройки в presets/">💾 Сохранить</button>
+      <button class="btn-ghost danger" onclick="deleteSelectedPreset()" title="Удалить выбранный пресет">🗑</button>
+    </div>
+
+    <div class="settings-toolbar">
+      <input type="text" id="search" class="search-box"
+             placeholder="🔍 Поиск настройки по названию или ключу (например: noise, contrast, sharp)…"
+             oninput="renderActiveTab()">
+    </div>
+    <div class="tabs" id="tabs"></div>
+    <div class="tab-content" id="tab_body"></div>
+  </div>
+
+  <!-- RIGHT: Runner, Sweep, Preview, EXIF & Console -->
+  <div class="right-col">
+    <div class="panel">
+      <div class="run-bar">
+        <button id="run" onclick="runPipeline()">▶ Прогнать пайплайн</button>
+        <span id="status">Готов к запуску</span>
+      </div>
+
+      <!-- Automated Sweep Panel -->
+      <div class="sweep-box" id="sweep_panel" style="display:none">
+        <div class="sweep-head">
+          <div>
+            <div class="sweep-title">🧪 Автотест: <span id="sweep_title"></span></div>
+            <div class="ctrl-meta" id="sweep_meta"></div>
+          </div>
+          <button class="btn-ghost" onclick="clearSweep()" title="Отменить выбор автотеста">✖</button>
+        </div>
+        <div class="sweep-controls" id="sweep_controls"></div>
+        <div class="sweep-preview" id="sweep_preview"></div>
+        <div class="sweep-actions">
+          <button id="run_sweep" class="btn-sweep-run" onclick="runSweep()">🧪 Запустить автотест</button>
+        </div>
+      </div>
+
+      <div class="preview-box" id="results">
+        <div class="empty-preview">Здесь появится готовое изображение и файлы результата (.jpg / .dng)</div>
+      </div>
+    </div>
+
+    <div class="panel" id="exif_panel" style="display:none">
+      <div class="box-pad">
+        <div class="group-title">EXIF параметры снимка (ImageDescription из JPG)</div>
+        <pre id="exif_box" class="exif-pre">—</pre>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="box-pad">
+        <div class="group-title">CLI команда</div>
+        <pre id="cmd">—</pre>
+        <div class="group-title" style="margin-top:12px">Журнал Vulkan / ESD4D / Post</div>
+        <pre id="log">Ожидание запуска…</pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

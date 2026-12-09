@@ -2,7 +2,7 @@ diff --git a/app/src/main/cpp/esd4d/tools/burst_replay.cpp b/app/src/main/cpp/es
 index 4b19d20..a831c4e 100644
 --- a/app/src/main/cpp/esd4d/tools/burst_replay.cpp
 +++ b/app/src/main/cpp/esd4d/tools/burst_replay.cpp
-@@ -52,14 +52,16 @@ int main(int argc, char** argv) try {
+@@ -52,15 +52,17 @@ int main(int argc, char** argv) try {
      else
          throw std::runtime_error("Unknown or unavailable matcher: " + motion);
      bool fixedNoise = false;
@@ -19,6 +19,7 @@ index 4b19d20..a831c4e 100644
 +        else if (flag == "--export-kernels" && i + 1 < argc) exportKernelsPath = argv[++i];
          else throw std::runtime_error("Invalid option: " + flag);
      }
+     if (fixedNoise) options.tunables.enableAdaptiveNoise = false;
 @@ -99,6 +101,31 @@ int main(int argc, char** argv) try {
      out.write(reinterpret_cast<const char*>(result.normalizedBayer.data()),
                result.normalizedBayer.size() * 2);

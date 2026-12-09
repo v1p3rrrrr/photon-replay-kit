@@ -5,8 +5,9 @@ Input : a burst archive saved by the camera app (DCIM/.../<name>.zip with
         <stem>_f00.dng ... <stem>_fNN.dng 16-bit raw frames) or a folder.
 Output: <stem>_replay.dng  - merged raw, white level 65535 (same format the
                              phone writes for stacked raws)
-        <stem>_replay.jpg  - AMaZE demosaic + SmartNR + tone + sRGB
+        <stem>_replay.jpg  - AMaZE demosaic + SmartNR + tone + sRGB (with EXIF)
         <stem>_gain.png    - HDR gain map (with --gainmap)
+        sweeps/<param>/    - parameter sweep test images (with --sweep-*)
 
 Everything in between runs the real PhotonCamera native code:
     esd4d_burst  (Vulkan merge: noise estimate, alignment, KernelNet, combine)
@@ -16,6 +17,7 @@ Part of the PhotonCamera desktop replay kit. GPL-3.0.
 """
 import argparse
 import json
+import os 
 import re
 import shutil
 import struct
@@ -31,6 +33,33 @@ import tifffile
 # Android SENSOR_INFO_COLOR_FILTER_ARRANGEMENT codes
 CFA_CODES = {(0, 1, 1, 2): 0, (1, 0, 2, 1): 1, (1, 2, 0, 1): 2, (2, 1, 1, 0): 3}
 CFA_NAMES = {0: "RGGB", 1: "GRBG", 2: "GBRG", 3: "BGGR"}
+
+# Colorimetry constants from PhotonCamera Converter.java
+D50_XYZ = np.array([0.9642, 1.0000, 0.8249], dtype=np.float64)
+
+XYZ_TO_PROPHOTO = np.array([
+    [ 1.345753, -0.255603, -0.051025],
+    [-0.544426,  1.508096,  0.020472],
+    [ 0.000000,  0.000000,  1.211968],
+], dtype=np.float64)
+
+PROPHOTO_TO_XYZ = np.array([
+    [0.797779, 0.135213, 0.031303],
+    [0.288000, 0.711900, 0.000100],
+    [0.000000, 0.000000, 0.825105],
+], dtype=np.float64)
+
+XYZ_D50_TO_SRGB = np.array([
+    [ 3.1338561, -1.6168667, -0.4906146],
+    [-0.9787684,  1.9161415,  0.0334540],
+    [ 0.0719453, -0.2289914,  1.4052427],
+], dtype=np.float64)
+
+STANDARD_ILLUMINANTS = {
+    1: 6504, 2: 4230, 3: 2856, 4: 5500, 9: 5500, 10: 6500, 11: 7500,
+    12: 6430, 13: 5000, 14: 4230, 15: 3450, 17: 2856, 18: 4874,
+    19: 6774, 20: 5503, 21: 6504, 22: 7504, 23: 5003, 24: 3200,
+}
 
 
 def fail(msg):
@@ -82,6 +111,15 @@ def parse_args():
     p.add_argument("--post", type=Path, default=None, help="path to post_replay")
     p.add_argument("--build", type=Path, default=Path(__file__).resolve().parent / "build" / "esd4d",
                    help="build directory holding esd4d_burst and postpipeline/post_replay")
+    # Parameter sweep mode
+    p.add_argument("--sweep-target", choices=["main", "esd4d", "post"], default=None,
+                   help="run an automated parameter sweep on main/esd4d/post")
+    p.add_argument("--sweep-key", type=str, default=None,
+                   help="parameter key/id to sweep")
+    p.add_argument("--sweep-name", type=str, default=None,
+                   help="clean folder/file label for the swept parameter")
+    p.add_argument("--sweep-values", type=str, default=None,
+                   help="comma-separated values to test in sweep mode")
     return p.parse_args()
 
 
@@ -92,14 +130,6 @@ def resolve_binary(path):
     exe = path.with_suffix(".exe")
     return exe if exe.is_file() else path
 
-def find_flownet_models(esd_bin):
-    kit_root = Path(__file__).resolve().parent
-    for folder in (esd_bin.parent, kit_root / "PhotonCamera" / "app" / "src" / "main" / "assets" / "models"):
-        param = folder / "flownet_flat.ncnn.param"
-        weights = folder / "flownet_flat.ncnn.bin"
-        if param.is_file() and weights.is_file():
-            return param.resolve(), weights.resolve()
-    fail(f"FlowNet models (flownet_flat.ncnn.param/.bin) not found in {esd_bin.parent}")
 
 def find_binaries(args):
     esd = (args.esd4d or args.build / "esd4d_burst").resolve()
@@ -109,6 +139,16 @@ def find_binaries(args):
         if not b.is_file():
             fail(f"binary not found: {b}\nbuild locally or pass --build/--esd4d/--post")
     return esd, post
+
+
+def find_flownet_models(esd_bin):
+    kit_root = Path(__file__).resolve().parent
+    for folder in (esd_bin.parent, kit_root / "PhotonCamera" / "app" / "src" / "main" / "assets" / "models"):
+        param = folder / "flownet_flat.ncnn.param"
+        weights = folder / "flownet_flat.ncnn.bin"
+        if param.is_file() and weights.is_file():
+            return param.resolve(), weights.resolve()
+    fail(f"FlowNet models (flownet_flat.ncnn.param/.bin) not found in {esd_bin.parent}")
 
 
 def unpack_burst(burst, workdir):
@@ -142,6 +182,16 @@ def tag_values(page, code):
     return [t.value for t in page.tags.getall(code, [])]
 
 
+def read_int_tag(page, code, default):
+    tag = page.tags.get(code)
+    if not tag:
+        return default
+    val = tag.value
+    if isinstance(val, (list, tuple)):
+        val = val[0]
+    return int(val)
+
+
 def as_black_levels(value):
     vals = [float(v) for v in (value if isinstance(value, (list, tuple)) else [value])]
     return (vals * 4)[:4] if len(vals) == 1 else vals
@@ -169,36 +219,8 @@ def parse_neutral(page):
     return np.array([r / g, 1.0, b / g], dtype=np.float64)
 
 
-# Константы и таблицы стандартных источников света из Converter.java
-D50_XYZ = np.array([0.9642, 1.0000, 0.8249], dtype=np.float64)
-
-XYZ_TO_PROPHOTO = np.array([
-    [ 1.345753, -0.255603, -0.051025],
-    [-0.544426,  1.508096,  0.020472],
-    [ 0.000000,  0.000000,  1.211968],
-], dtype=np.float64)
-
-PROPHOTO_TO_XYZ = np.array([
-    [0.797779, 0.135213, 0.031303],
-    [0.288000, 0.711900, 0.000100],
-    [0.000000, 0.000000, 0.825105],
-], dtype=np.float64)
-
-XYZ_D50_TO_SRGB = np.array([
-    [ 3.1338561, -1.6168667, -0.4906146],
-    [-0.9787684,  1.9161415,  0.0334540],
-    [ 0.0719453, -0.2289914,  1.4052427],
-], dtype=np.float64)
-
-STANDARD_ILLUMINANTS = {
-    1: 6504, 2: 4230, 3: 2856, 4: 5500, 9: 5500, 10: 6500, 11: 7500,
-    12: 6430, 13: 5000, 14: 4230, 15: 3450, 17: 2856, 18: 4874,
-    19: 6774, 20: 5503, 21: 6504, 22: 7504, 23: 5003, 24: 3200,
-}
-
-
 def normalize_fm(m):
-    """Converter.normalizeFM: нормирует строки матрицы так, чтобы [1, 1, 1] переходил в D50_XYZ."""
+    """Converter.normalizeFM: normalize matrix rows so [1, 1, 1] maps to D50_XYZ."""
     xyz = m @ np.ones(3, dtype=np.float64)
     xyz = np.where(np.abs(xyz) > 1e-9, xyz, 1.0)
     return np.diag(D50_XYZ / xyz) @ m
@@ -218,7 +240,7 @@ def read_matrix_tag(page, code):
 
 
 def find_dng_interpolation_factor(ref1, ref2, cc1, cc2, cm1_norm, cm2_norm, neutral):
-    """Точный перенос Converter.findDngInterpolationFactor из Converter.java."""
+    """Exact port of Converter.findDngInterpolationFactor from PhotonCamera."""
     t1 = STANDARD_ILLUMINANTS.get(ref1, -1)
     t2 = STANDARD_ILLUMINANTS.get(ref2, -1)
     if t1 == -1 or t2 == -1 or t1 == t2:
@@ -261,8 +283,9 @@ def find_dng_interpolation_factor(ref1, ref2, cc1, cc2, cm1_norm, cm2_norm, neut
         old_factor = factor
     return factor
 
+
 def compute_color_matrix(page, neutral):
-    """Точный перенос Parameters.ReCalcColor + Converter.calculateCameraToXYZD50Transform."""
+    """Exact port of Parameters.ReCalcColor + Converter.calculateCameraToXYZD50Transform."""
     cm1 = read_matrix_tag(page, 50721)  # ColorMatrix1
     if cm1 is None:
         return None
@@ -297,10 +320,8 @@ def compute_color_matrix(page, neutral):
 
     cam_neutral = neutral if (neutral is not None and np.all(neutral > 0)) else np.ones(3, dtype=np.float64)
 
-    ref1_tag = page.tags.get(50778)  # CalibrationIlluminant1
-    ref2_tag = page.tags.get(50779)  # CalibrationIlluminant2
-    ref1 = int(ref1_tag.value) if ref1_tag else 17  # 17 = Standard Light A (2856K)
-    ref2 = int(ref2_tag.value) if ref2_tag else (21 if page.tags.get(50722) else ref1)  # 21 = D65
+    ref1 = read_int_tag(page, 50778, 17)  # CalibrationIlluminant1 (17 = StdA)
+    ref2 = read_int_tag(page, 50779, 21 if page.tags.get(50722) else ref1)  # 21 = D65
 
     factor = find_dng_interpolation_factor(ref1, ref2, cc1, cc2, cm1_norm, cm2_norm, cam_neutral)
 
@@ -323,8 +344,9 @@ def compute_color_matrix(page, neutral):
 
     return ",".join(f"{x:.6f}" for x in m_total.flatten())
 
+
 def extract_dng_gainmap(page, cfa_code, out_path):
-    """Извлекает 2D-карту виньетирования (GainMap, Opcode 9) из тега OpcodeList2 (51009) в формат RGBA16F."""
+    """Extract 2D lens-shading GainMap (Opcode 9) from OpcodeList2 (51009) as RGBA16F."""
     tag = page.tags.get(51009)  # OpcodeList2
     if not tag or not tag.value:
         return None
@@ -337,7 +359,6 @@ def extract_dng_gainmap(page, cfa_code, out_path):
     single_planes = {}
     grid_h = grid_w = None
 
-    # Порядок цветов в 2x2 окне Байера (0=R, 1=G, 2=B)
     cfa_pattern = {0: (0, 1, 1, 2), 1: (1, 0, 2, 1), 2: (1, 2, 0, 1), 3: (2, 1, 1, 0)}.get(cfa_code, (0, 1, 1, 2))
 
     for _ in range(num_opcodes):
@@ -350,7 +371,7 @@ def extract_dng_gainmap(page, cfa_code, out_path):
         body = raw[offset : offset + size]
         offset += size
 
-        if opcode_id != 9 or size < 76:  # 9 = GainMap
+        if opcode_id != 9 or size < 76:
             continue
         top, left, _bottom, _right, _plane, _planes, _rp, _cp, map_v, map_h = struct.unpack_from(">10I", body, 0)
         map_planes = struct.unpack_from(">I", body, 72)[0]
@@ -369,7 +390,6 @@ def extract_dng_gainmap(page, cfa_code, out_path):
             single_planes[site] = floats.reshape(map_v, map_h)
 
     if len(single_planes) == 4 and grid_h and grid_w:
-        # Собираем 4 плоскости Байера в канонический порядок (R, G1, G2, B)
         r_plane = g1_plane = g2_plane = b_plane = None
         for site in range(4):
             color = cfa_pattern[site]
@@ -386,6 +406,7 @@ def extract_dng_gainmap(page, cfa_code, out_path):
             out_path.write_bytes(struct.pack("<ii", grid_w, grid_h) + np.ascontiguousarray(grid, dtype="<f2").tobytes())
             return grid_w, grid_h
     return None
+
 
 def read_frame(path, occurrence):
     with tifffile.TiffFile(path) as tf:
@@ -405,13 +426,7 @@ def read_frame(path, occurrence):
 
         cfa = tag_values(page, 33422)
         cfa_code = CFA_CODES.get(tuple(cfa[0])) if cfa else None
-
-        iso_tag = tag_values(page, 34855)
-        if iso_tag:
-            i_val = iso_tag[0]
-            iso = int(i_val[0] if isinstance(i_val, (list, tuple)) else i_val)
-        else:
-            iso = 100
+        iso = read_int_tag(page, 34855, 100)
 
         profiles = tag_values(page, 51041)
         description = tag_values(page, 270)
@@ -467,35 +482,38 @@ def rgba_to_png(data, width, height, path, rotation=0, exif_description=None):
         image = image.convert("RGB")
         if exif_description:
             exif = Image.Exif()
-            # EXIF ImageDescription (270) по стандарту TIFF/EXIF хранит ASCII
             exif[270] = exif_description.encode("ascii", "replace").decode("ascii")
             exif[305] = "photon-replay-kit"
             image.save(path, quality=95, exif=exif.tobytes())
             return
     image.save(path, quality=95)
 
-def build_exif_description(args, frames_count, cfa, base_s, base_o, post_s, post_o, merge_ms, post_ms):
-    """Формирует EXIF ImageDescription в формате Parameters.describe() из PhotonCamera."""
-    sharp = args.sharpness if args.sharpness is not None else 0.20
-    sat = args.saturation if args.saturation is not None else 1.00
-    contrast = args.contrast if args.contrast is not None else 0.00
-    shadows = args.shadows if args.shadows is not None else 0.00
-    denoise_str = args.denoise_strength if args.denoise_strength is not None else 0.00
-    merge_str = args.merge_strength if args.merge_strength is not None else 0.00
+
+def build_exif_description(frames_count, cfa, motion_mode, sharp, sat, contrast, shadows,
+                           denoise_str, merge_str, fixed_noise, has_gainmap,
+                           base_s, base_o, post_s, post_o, merge_ms, post_ms,
+                           esd_lines, tone, post_prefs):
+    """Build EXIF ImageDescription matching Parameters.describe() in PhotonCamera."""
+    s_val = sharp if sharp is not None else 0.20
+    sat_val = sat if sat is not None else 1.00
+    c_val = contrast if contrast is not None else 0.00
+    sh_val = shadows if shadows is not None else 0.00
+    dn_val = denoise_str if denoise_str is not None else 0.00
+    mg_val = merge_str if merge_str is not None else 0.00
 
     lines = [
         "parameters:",
-        f" hasGainMap={bool(args.gainmap)}",
+        f" hasGainMap={bool(has_gainmap)}",
         f" FrameCount={frames_count}",
         f" CFA={CFA_NAMES[cfa]} ({cfa})",
-        f" Motion={args.motion}",
-        f" Sharp={sharp:.2f}",
-        f" Sat={sat:.2f}",
-        f" Contrast={contrast:.2f}",
-        f" Denoise={denoise_str:.2f}",
-        f" Noise Merging={merge_str:.2f}",
-        f" Shadows={shadows:.2f}",
-        f" FixedNoise={bool(args.fixed_noise or args.noise)}",
+        f" Motion={motion_mode}",
+        f" Sharp={s_val:.2f}",
+        f" Sat={sat_val:.2f}",
+        f" Contrast={c_val:.2f}",
+        f" Denoise={dn_val:.2f}",
+        f" Noise Merging={mg_val:.2f}",
+        f" Shadows={sh_val:.2f}",
+        f" FixedNoise={bool(fixed_noise)}",
         f" AppliedNoiseS={base_s:.6g}",
         f" AppliedNoiseO={base_o:.6g}",
         f" PostNoiseS={post_s:.6g}",
@@ -505,15 +523,10 @@ def build_exif_description(args, frames_count, cfa, base_s, base_o, post_s, post
         f" PostProcessingTime={round(post_ms)}ms",
     ]
 
-    tunable_lines = []
-    if args.tunables and args.tunables.is_file():
-        for raw_line in args.tunables.read_text(encoding="utf-8", errors="ignore").splitlines():
-            s = raw_line.strip()
-            if s and not s.startswith("#"):
-                tunable_lines.append(f" [ESD4D] {s}")
-    if args.tone:
-        tunable_lines.append(f" [POST] pref_tunable_postpipeline_tonepipeline={args.tone}")
-    for pref in args.pref:
+    tunable_lines = [f" [ESD4D] {line}" for line in esd_lines]
+    if tone:
+        tunable_lines.append(f" [POST] pref_tunable_postpipeline_tonepipeline={tone}")
+    for pref in post_prefs:
         tunable_lines.append(f" [POST] {pref}")
 
     if tunable_lines:
@@ -569,6 +582,90 @@ def write_dng(output, pixels_u16, reference, description):
         )
 
 
+def override_kv_list(items, key, value):
+    prefix = f"{key}="
+    filtered = [item for item in items if not item.startswith(prefix)]
+    filtered.append(f"{key}={value}")
+    return filtered
+
+
+def stage_file(src, dst):
+    if dst.exists():
+        return
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def run_esd4d(esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entries,
+              motion_arg, merge_strength, fixed_noise, esd_lines):
+    motion_mode = motion_arg
+    for line in esd_lines:
+        m = re.match(r"^\s*alignerSelect\s*=\s*(halide|flownet|off)\s*$", line)
+        if m:
+            motion_mode = m.group(1)
+
+    if motion_mode == "flownet":
+        fn_param, fn_bin = find_flownet_models(esd)
+        stage_file(fn_param, workdir / "flownet_flat.ncnn.param")
+        stage_file(fn_bin, workdir / "flownet_flat.ncnn.bin")
+        motion_spec = 'flownet "flownet_flat.ncnn.param" "flownet_flat.ncnn.bin"'
+    else:
+        motion_spec = motion_mode
+
+    header = (f"{w} {h} {cfa} {ref['white']:.0f} {ref['black'][0]:.4g} {ref['black'][1]:.4g} "
+              f"{ref['black'][2]:.4g} {ref['black'][3]:.4g} {noise_s:.9g} {noise_o:.9g} {motion_spec}")
+    (workdir / "manifest.txt").write_text("\n".join([header] + frame_entries) + "\n", encoding="utf-8", newline="\n")
+
+    merge_cmd = [esd, "manifest.txt", "merged.f16", "--pipeline-cache", cache.name, "--export-kernels", "kernels.bin"]
+    if merge_strength is not None:
+        merge_cmd += ["--merge-strength", f"{merge_strength}"]
+    if esd_lines:
+        tun_path = workdir / "step_tunables.txt"
+        tun_path.write_text("\n".join(esd_lines) + "\n", encoding="utf-8", newline="\n")
+        merge_cmd += ["--tunables", tun_path.name]
+    if fixed_noise:
+        merge_cmd += ["--fixed-noise"]
+
+    proc, merge_ms = run(merge_cmd, cwd=workdir)
+    noise_line = re.search(r"Noise S=\S+ O=\S+", proc.stdout)
+    applied = dict(re.findall(r"(\w+)=(\S+)", noise_line.group(0))) if noise_line else {}
+    return merge_ms, applied, noise_line.group(0) if noise_line else "not reported", motion_mode
+
+
+def run_post(post, workdir, cache, w, h, cfa, frames_count, base_s, base_o, denoise_strength,
+             white_csv, matrix_csv, tone, rotation, sharpness, saturation, contrast, shadows,
+             post_prefs, mode="sdr", out_name="out.rgba8"):
+    denoise_mult = 2.0 ** (denoise_strength or 0.0)
+    post_s = (base_s / frames_count) * denoise_mult
+    post_o = (base_o / frames_count) * denoise_mult
+
+    post_cmd = [post, mode, w, h, 16, "merged.f16", out_name, f"{post_s:.9g}", f"{post_o:.9g}",
+                "--cfa", cfa, "--pipeline-cache", cache.name]
+    if (workdir / "kernels.bin").is_file():
+        post_cmd += ["--kernels", "kernels.bin"]
+    if (workdir / "gainmap.bin").is_file():
+        post_cmd += ["--gainmap-file", "gainmap.bin"]
+    if white_csv:
+        post_cmd += ["--white", white_csv]
+    if matrix_csv:
+        post_cmd += ["--matrix", matrix_csv]
+    if tone:
+        post_cmd += ["--tone", tone]
+    if rotation is not None:
+        post_cmd += ["--rotation", rotation]
+    for flag, val in (("--sharpness", sharpness), ("--saturation", saturation),
+                      ("--contrast", contrast), ("--shadows", shadows)):
+        if val is not None:
+            post_cmd += [flag, f"{val:.6g}"]
+    for pref in post_prefs:
+        post_cmd += ["--pref", pref]
+
+    proc, post_ms = run(post_cmd, cwd=workdir)
+    return post_ms, post_s, post_o, proc.stdout.strip()
+
+
 def main():
     args = parse_args()
     esd, post = find_binaries(args)
@@ -591,102 +688,186 @@ def main():
     if cfa is None:
         fail("CFAPattern tag missing; pass --cfa 0..3 (0=RGGB 1=GRBG 2=GBRG 3=BGGR)")
     noise_s, noise_o = args.noise if args.noise else ref["noise"] or (0.0, 0.0)
+    fixed_noise = bool(args.fixed_noise or args.noise)
 
     print(f"burst   : {len(frames)} frames, {w}x{h}, CFA {CFA_NAMES[cfa]} ({cfa}), "
-          f"white {ref['white']:.0f}, black {min(ref['black']):.1f}..{max(ref['black']):.1f}")
+          f"white {ref['white']:.0f}, black {min(ref['black']):.1f}..{max(ref['black']):.1f}", flush=True)
     print(f"noise   : S={noise_s:.6g} O={noise_o:.6g} (single-frame, raw DN; "
-          f"{'overridden' if args.noise else 'from EXIF NoiseProfile'})")
+          f"{'overridden' if args.noise else 'from EXIF NoiseProfile'})", flush=True)
 
-    # 1. ESD4D burst merge (Vulkan)
-    motion_mode = args.motion
-    if args.tunables and args.tunables.is_file():
-        tun_text = args.tunables.read_text(encoding="utf-8", errors="ignore")
-        m_align = re.search(r"^\s*alignerSelect\s*=\s*(halide|flownet|off)\s*$", tun_text, re.M)
-        if m_align:
-            motion_mode = m_align.group(1)
-
-    if motion_mode == "flownet":
-        fn_param, fn_bin = find_flownet_models(esd)
-        motion_spec = f'flownet "{fn_param.as_posix()}" "{fn_bin.as_posix()}"'
-    else:
-        motion_spec = motion_mode
-
-    manifest = [f"{w} {h} {cfa} {ref['white']:.0f} {ref['black'][0]:.4g} {ref['black'][1]:.4g} "
-                f"{ref['black'][2]:.4g} {ref['black'][3]:.4g} {noise_s:.9g} {noise_o:.9g} {motion_spec}"]
+    # Write raw planes once so sweeps never re-unpack DNGs
+    frame_entries = []
     for f in frames:
-        name = f["path"].name
-        plane = workdir / (name.replace(".dng", ".u16"))
+        plane = workdir / f["path"].name.replace(".dng", ".u16")
         plane.write_bytes(np.ascontiguousarray(f["raw"], dtype="<u2").tobytes())
-        manifest.append(f'"{plane.name}" u16 {f["layer"]:.6g} {f["iso"]}')
-    (workdir / "manifest.txt").write_text("\n".join(manifest) + "\n")
+        frame_entries.append(f'"{plane.name}" u16 {f["layer"]:.6g} {f["iso"]}')
 
-    merge_cmd = [esd, "manifest.txt", "merged.f16", "--pipeline-cache", cache, "--export-kernels", "kernels.bin"]
-    if args.merge_strength is not None:
-        merge_cmd += ["--merge-strength", f"{args.merge_strength}"]
+    esd_base_lines = []
     if args.tunables:
-        merge_cmd += ["--tunables", args.tunables.resolve()]
-    if args.fixed_noise or args.noise:
-        merge_cmd += ["--fixed-noise"]
-    proc, merge_ms = run(merge_cmd, cwd=workdir)
-    noise_line = re.search(r"Noise S=\S+ O=\S+", proc.stdout)
-    applied = dict(re.findall(r"(\w+)=(\S+)", noise_line.group(0))) if noise_line else {}
-    print(f"esd4d   : merged in {merge_ms:.0f} ms; applied noise "
-          f"{noise_line.group(0) if noise_line else 'not reported'}")
+        if not args.tunables.is_file():
+            fail(f"tunables file not found: {args.tunables}")
+        for raw_line in args.tunables.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = raw_line.strip()
+            if s and not s.startswith("#"):
+                esd_base_lines.append(s)
 
-    merged = np.fromfile(workdir / "merged.f16", dtype="<f2")
-    if merged.size != w * h:
-        fail(f"merged.f16 has {merged.size} samples, expected {w * h}")
-    m32 = merged.astype(np.float32)
-    print(f"merged  : range [{m32.min():.4f}, {m32.max():.4f}], mean {m32.mean():.4f}")
-
-    # 2. Извлечение калибровки цвета (AsShotNeutral, Camera->sRGB) и карты виньетирования (GainMap) из DNG
+    # Color calibration and GainMap extraction (once per burst)
     with tifffile.TiffFile(ref["path"]) as tf:
         page = tf.pages[0]
         neutral = parse_neutral(page)
         white_csv = args.white or (f"{neutral[0]:.6f},1.000000,{neutral[2]:.6f}" if neutral is not None else None)
         matrix_csv = args.matrix or compute_color_matrix(page, neutral)
         gainmap_dims = extract_dng_gainmap(page, cfa, workdir / "gainmap.bin")
+    has_gainmap = gainmap_dims is not None
     if gainmap_dims:
-        print(f"gainmap : {gainmap_dims[0]}x{gainmap_dims[1]} lens shading grid from DNG OpcodeList2")
+        print(f"gainmap : {gainmap_dims[0]}x{gainmap_dims[1]} lens shading grid from DNG OpcodeList2", flush=True)
 
-    # 3. Нативный запуск post_replay (Vulkan: AMaZE demosaic, SmartNR, tone pipeline)
-    # На телефоне после ESD4D используется вычисленный appliedNoise (NoiseModeler.baseModel),
-    # делится на число кадров (computeStackingNoiseModel) и умножается на 2^noiseRstr (NativePost.java).
+    rot = args.rotation or 0
+
+    # --------------------------------------------------------- SWEEP MODE --
+    if args.sweep_target:
+        if not args.sweep_key or not args.sweep_values:
+            fail("--sweep-target requires --sweep-key and --sweep-values")
+        values = [v.strip() for v in args.sweep_values.split(",") if v.strip()]
+        if not values:
+            fail("--sweep-values is empty")
+
+        sweep_name = re.sub(r'[<>:"/\\|?*\s]+', "_", (args.sweep_name or args.sweep_key).strip())
+        sweep_dir = args.out / "sweeps" / sweep_name
+        if sweep_dir.exists():
+            shutil.rmtree(sweep_dir)
+        sweep_dir.mkdir(parents=True)
+
+        esd4d_affected = (args.sweep_target == "esd4d") or (
+            args.sweep_target == "main" and args.sweep_key == "merge_strength"
+        )
+        print(f"sweep   : {sweep_name} ({args.sweep_target}) -> {len(values)} values: {', '.join(values)}", flush=True)
+        print(f"folder  : {sweep_dir}", flush=True)
+
+        if not esd4d_affected:
+            merge_ms, applied, noise_txt, motion_mode = run_esd4d(
+                esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entries,
+                args.motion, args.merge_strength, fixed_noise, esd_base_lines
+            )
+            print(f"esd4d   : merged once in {merge_ms:.0f} ms; {noise_txt}", flush=True)
+            base_s = float(applied["S"]) if "S" in applied else noise_s
+            base_o = float(applied["O"]) if "O" in applied else noise_o
+
+        report_items = []
+        for idx, val in enumerate(values, 1):
+            step_merge_str = args.merge_strength
+            step_denoise_str = args.denoise_strength
+            step_sharp = args.sharpness
+            step_sat = args.saturation
+            step_contrast = args.contrast
+            step_shadows = args.shadows
+            step_tone = args.tone
+            step_esd_lines = list(esd_base_lines)
+            step_prefs = list(args.pref)
+
+            if args.sweep_target == "main":
+                fval = float(val)
+                if args.sweep_key == "merge_strength":
+                    step_merge_str = fval
+                elif args.sweep_key == "denoise_strength":
+                    step_denoise_str = fval
+                elif args.sweep_key == "sharpness":
+                    step_sharp = fval
+                elif args.sweep_key == "saturation":
+                    step_sat = fval
+                elif args.sweep_key == "contrast":
+                    step_contrast = fval
+                elif args.sweep_key == "shadows":
+                    step_shadows = fval
+                else:
+                    fail(f"unknown main sweep key: {args.sweep_key}")
+            elif args.sweep_target == "esd4d":
+                step_esd_lines = override_kv_list(step_esd_lines, args.sweep_key, val)
+            elif args.sweep_target == "post":
+                if args.sweep_key == "pref_tunable_postpipeline_tonepipeline":
+                    step_tone = None
+                step_prefs = override_kv_list(step_prefs, args.sweep_key, val)
+
+            if esd4d_affected:
+                merge_ms, applied, noise_txt, motion_mode = run_esd4d(
+                    esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entries,
+                    args.motion, step_merge_str, fixed_noise, step_esd_lines
+                )
+                base_s = float(applied["S"]) if "S" in applied else noise_s
+                base_o = float(applied["O"]) if "O" in applied else noise_o
+
+            post_ms, post_s, post_o, _ = run_post(
+                post, workdir, cache, w, h, cfa, len(frames), base_s, base_o, step_denoise_str,
+                white_csv, matrix_csv, step_tone, args.rotation, step_sharp, step_sat,
+                step_contrast, step_shadows, step_prefs, mode="sdr", out_name="out.rgba8"
+            )
+
+            exif_desc = build_exif_description(
+                len(frames), cfa, motion_mode, step_sharp, step_sat, step_contrast, step_shadows,
+                step_denoise_str, step_merge_str, fixed_noise, has_gainmap,
+                base_s, base_o, post_s, post_o, merge_ms, post_ms,
+                step_esd_lines, step_tone, step_prefs
+            )
+
+            safe_val = re.sub(r'[<>:"/\\|?*\s]+', "_", val)
+            jpg_name = f"{stem}_{sweep_name}={safe_val}.jpg"
+            rgba_to_png((workdir / "out.rgba8").read_bytes(), w, h, sweep_dir / jpg_name, rot, exif_desc)
+            print(f"[{idx}/{len(values)}] {sweep_name}={val} -> {jpg_name} "
+                  f"(esd4d {merge_ms:.0f} ms, post {post_ms:.0f} ms)", flush=True)
+
+            report_items.append({
+                "value": val,
+                "file": jpg_name,
+                "merge_ms": round(merge_ms),
+                "post_ms": round(post_ms),
+                "exif": exif_desc,
+            })
+
+        (sweep_dir / "sweep_report.json").write_text(
+            json.dumps({
+                "target": args.sweep_target,
+                "key": args.sweep_key,
+                "name": sweep_name,
+                "stem": stem,
+                "items": report_items,
+            }, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        if not args.keep_intermediate:
+            shutil.rmtree(workdir)
+        print(f"sweep   : saved {len(report_items)} images to {sweep_dir}", flush=True)
+        return
+
+    # -------------------------------------------------------- NORMAL RUN --
+    merge_ms, applied, noise_txt, motion_mode = run_esd4d(
+        esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entries,
+        args.motion, args.merge_strength, fixed_noise, esd_base_lines
+    )
+    print(f"esd4d   : merged in {merge_ms:.0f} ms; applied noise {noise_txt}", flush=True)
+
+    merged = np.fromfile(workdir / "merged.f16", dtype="<f2")
+    if merged.size != w * h:
+        fail(f"merged.f16 has {merged.size} samples, expected {w * h}")
+    m32 = merged.astype(np.float32)
+    print(f"merged  : range [{m32.min():.4f}, {m32.max():.4f}], mean {m32.mean():.4f}", flush=True)
+
     base_s = float(applied["S"]) if "S" in applied else noise_s
     base_o = float(applied["O"]) if "O" in applied else noise_o
-    denoise_mult = 2.0 ** (args.denoise_strength or 0.0)
-    post_s = (base_s / len(frames)) * denoise_mult
-    post_o = (base_o / len(frames)) * denoise_mult
 
-    post_cmd = [post, "sdr", w, h, 16, "merged.f16", "out.rgba8", f"{post_s:.9g}", f"{post_o:.9g}",
-                "--cfa", cfa, "--pipeline-cache", cache]
-    if (workdir / "kernels.bin").is_file():
-        post_cmd += ["--kernels", "kernels.bin"]
-    if (workdir / "gainmap.bin").is_file():
-        post_cmd += ["--gainmap-file", "gainmap.bin"]
-    if white_csv:
-        post_cmd += ["--white", white_csv]
-    if matrix_csv:
-        post_cmd += ["--matrix", matrix_csv]
-    if args.tone:
-        post_cmd += ["--tone", args.tone]
-    if args.rotation is not None:
-        post_cmd += ["--rotation", args.rotation]
-    for flag, val in (("--sharpness", args.sharpness), ("--saturation", args.saturation),
-                      ("--contrast", args.contrast), ("--shadows", args.shadows)):
-        if val is not None:
-            post_cmd += [flag, f"{val:.6g}"]
-    for pref in args.pref:
-        post_cmd += ["--pref", pref]
-
-    proc, post_ms = run(post_cmd, cwd=workdir)
-    print(f"post    : {proc.stdout.strip()}")
-
-    # 4. Сохранение DNG и JPG с вшитым EXIF ImageDescription
-    rot = args.rotation or 0
-    exif_desc = build_exif_description(
-        args, len(frames), cfa, base_s, base_o, post_s, post_o, merge_ms, post_ms
+    post_ms, post_s, post_o, post_out = run_post(
+        post, workdir, cache, w, h, cfa, len(frames), base_s, base_o, args.denoise_strength,
+        white_csv, matrix_csv, args.tone, args.rotation, args.sharpness, args.saturation,
+        args.contrast, args.shadows, args.pref, mode="sdr", out_name="out.rgba8"
     )
+    print(f"post    : {post_out}", flush=True)
+
+    exif_desc = build_exif_description(
+        len(frames), cfa, motion_mode, args.sharpness, args.saturation, args.contrast, args.shadows,
+        args.denoise_strength, args.merge_strength, fixed_noise, has_gainmap,
+        base_s, base_o, post_s, post_o, merge_ms, post_ms,
+        esd_base_lines, args.tone, args.pref
+    )
+
     dng_path = args.out / f"{stem}_replay.dng"
     jpg_path = args.out / f"{stem}_replay.jpg"
     write_dng(dng_path, np.rint(np.clip(m32, 0, 1) * 65535).astype("<u2").reshape(h, w),
@@ -694,30 +875,14 @@ def main():
     rgba_to_png((workdir / "out.rgba8").read_bytes(), w, h, jpg_path, rot, exif_desc)
 
     if args.gainmap:
-        gain_cmd = [post, "gainmap", w, h, 16, "merged.f16", "gain.rgba8", f"{post_s:.9g}",
-                    f"{post_o:.9g}", "--cfa", cfa, "--pipeline-cache", cache]
-        if (workdir / "kernels.bin").is_file():
-            post_cmd += ["--kernels", "kernels.bin"]
-        if (workdir / "gainmap.bin").is_file():
-            post_cmd += ["--gainmap-file", "gainmap.bin"]
-        if white_csv:
-            gain_cmd += ["--white", white_csv]
-        if matrix_csv:
-            gain_cmd += ["--matrix", matrix_csv]
-        if args.tone:
-            gain_cmd += ["--tone", args.tone]
-        if args.rotation is not None:
-            gain_cmd += ["--rotation", args.rotation]
-        for flag, val in (("--sharpness", args.sharpness), ("--saturation", args.saturation),
-                          ("--contrast", args.contrast), ("--shadows", args.shadows)):
-            if val is not None:
-                gain_cmd += [flag, f"{val:.6g}"]
-        for pref in args.pref:
-            gain_cmd += ["--pref", pref]
-        run(gain_cmd, cwd=workdir)
+        run_post(
+            post, workdir, cache, w, h, cfa, len(frames), base_s, base_o, args.denoise_strength,
+            white_csv, matrix_csv, args.tone, args.rotation, args.sharpness, args.saturation,
+            args.contrast, args.shadows, args.pref, mode="gainmap", out_name="gain.rgba8"
+        )
         rgba_to_png((workdir / "gain.rgba8").read_bytes(), w, h, args.out / f"{stem}_gain.png", rot)
 
-    summary = dict(frames=len(frames), width=w, height=h, cfa=CFA_NAMES[cfa], motion=args.motion,
+    summary = dict(frames=len(frames), width=w, height=h, cfa=CFA_NAMES[cfa], motion=motion_mode,
                    merge_ms=round(merge_ms), post_ms=round(post_ms),
                    noise=dict(source="override" if args.noise else "exif", s=noise_s, o=noise_o),
                    post_noise=dict(s=post_s, o=post_o),
@@ -728,18 +893,18 @@ def main():
                    saturation=args.saturation,
                    contrast=args.contrast,
                    shadows=args.shadows,
+                   has_gainmap=has_gainmap,
                    tone=args.tone,
                    tunables=str(args.tunables) if args.tunables else None,
                    exif_description=exif_desc)
-    
-    (args.out / f"{stem}_report.json").write_text(json.dumps(summary, indent=2))
+    (args.out / f"{stem}_report.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
     if not args.keep_intermediate:
         shutil.rmtree(workdir)
 
     print(f"output  : {dng_path.name}, {jpg_path.name}"
           + (f", {stem}_gain.png" if args.gainmap else "")
-          + f", {stem}_report.json")
+          + f", {stem}_report.json", flush=True)
 
 
 if __name__ == "__main__":
