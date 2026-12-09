@@ -38,7 +38,10 @@ git -C PhotonCamera fetch --all --quiet || true
 git -C PhotonCamera checkout -q -f "$PHOTON_SHA"
 # Desktop patch for post_replay: upstream hardcodes the BGGR bayer pattern,
 # which swaps red/blue in JPGs from RGGB sensors. Adds --cfa and --pref.
-git -C PhotonCamera apply patches/post_replay_args.patch
+# IMPORTANT: the patch lives in THIS kit (kit root), not inside the
+# PhotonCamera clone. With `-C PhotonCamera` git resolves a relative path
+# inside the clone, so pass an absolute path.
+git -C PhotonCamera apply "$(pwd)/patches/post_replay_args.patch"
 
 echo "== [3/5] ncnn (CPU) =="
 mkdir -p deps

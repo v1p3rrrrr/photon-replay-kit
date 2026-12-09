@@ -30,7 +30,14 @@ jobs:
           git -C PhotonCamera checkout "$PHOTON_SHA"
           # Desktop patch for post_replay: upstream hardcodes BGGR, which
           # swaps red/blue in JPGs from RGGB sensors. Adds --cfa and --pref.
-          git -C PhotonCamera apply patches/post_replay_args.patch
+          # IMPORTANT: the patch lives in THIS repo ($GITHUB_WORKSPACE), not
+          # inside the PhotonCamera clone. With `-C PhotonCamera` git resolves
+          # a relative path inside the clone, so pass an absolute path.
+          if [ ! -f "$GITHUB_WORKSPACE/patches/post_replay_args.patch" ]; then
+            echo "patches/post_replay_args.patch is missing from this repo - commit and push it"
+            exit 1
+          fi
+          git -C PhotonCamera apply "$GITHUB_WORKSPACE/patches/post_replay_args.patch"
 
       - name: Build ncnn (CPU)
         run: |
