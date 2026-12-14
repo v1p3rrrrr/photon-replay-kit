@@ -1,6 +1,7 @@
 """Automated upstream drift, patch, model-asset, parser, and E2E checks for PhotonCamera."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -71,7 +72,6 @@ def inspect_tree_entries(entries, cmake_texts):
                 "new_sha": cur_sha[:8],
             })
 
-    # Audit model assets in app/src/main/assets/
     cmake_refs = extract_cmake_asset_refs(cmake_texts)
     found_asset_models = {}
     for p in by_path:
@@ -231,6 +231,7 @@ def run_e2e_matrix(photon_dir, build_dir, summary_file=None):
         if tn != "curve":
             cases.append((f"tone={tn}", ["--motion", "off", "--tone", tn]))
 
+    utf8_env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     all_ok = True
     md = ["| Case | Status |", "|---|---|"]
     with tempfile.TemporaryDirectory() as tmp:
@@ -238,12 +239,12 @@ def run_e2e_matrix(photon_dir, build_dir, summary_file=None):
         burst_zip = tmp_p / "e2e_burst.zip"
         subprocess.run(
             [sys.executable, str(KIT / "make_test_burst.py"), str(burst_zip), "--width", "320", "--height", "240", "--frames", "4"],
-            check=True,
+            env=utf8_env, check=True,
         )
         for label, extra in cases:
             out_dir = tmp_p / re.sub(r"[^a-zA-Z0-9_-]+", "_", label)
             cmd = [sys.executable, str(KIT / "replay_burst.py"), str(burst_zip), "-o", str(out_dir), "--build", str(build_dir), *extra]
-            res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=utf8_env)
             jpg = out_dir / "e2e_burst_replay.jpg"
             if res.returncode == 0 and jpg.is_file() and jpg.stat().st_size > 1000:
                 md.append(f"| `{label}` | ✅ OK |")
@@ -258,6 +259,11 @@ def run_e2e_matrix(photon_dir, build_dir, summary_file=None):
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
     p = argparse.ArgumentParser()
     p.add_argument("--photon-dir", type=Path, default=None)
     p.add_argument("--patch", action="append", default=[])
