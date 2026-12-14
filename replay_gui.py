@@ -13,7 +13,16 @@ from urllib.parse import parse_qs, urlparse
 import webbrowser
 
 from gui import KIT, UserError
-from gui.presets import delete_preset, list_presets, load_last_state, load_preset, save_last_state, save_preset
+from gui.presets import (
+    delete_preset,
+    export_phone_backup,
+    import_phone_backup,
+    list_presets,
+    load_last_state,
+    load_preset,
+    save_last_state,
+    save_preset,
+)
 from gui.runner import find_bursts, lock, start_run, state, status_payload
 from gui.schema import get_schema
 
@@ -117,6 +126,17 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/presets/delete":
             try:
                 return self._json(delete_preset(form.get("name")))
+            except UserError as exc:
+                return self._json({"ok": False, "error": str(exc)}, 400)
+        if u.path == "/api/phone/export":
+            try:
+                filename, data = export_phone_backup(form, get_schema(force_refresh=False))
+                return self._json({"ok": True, "filename": filename, "data": data})
+            except UserError as exc:
+                return self._json({"ok": False, "error": str(exc)}, 400)
+        if u.path == "/api/phone/import":
+            try:
+                return self._json(import_phone_backup(form, get_schema(force_refresh=False)))
             except UserError as exc:
                 return self._json({"ok": False, "error": str(exc)}, 400)
         if u.path != "/api/run":

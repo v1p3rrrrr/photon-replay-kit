@@ -28,12 +28,15 @@
   <!-- LEFT: Presets & Settings -->
   <div class="panel">
     <div class="preset-bar">
-      <label>Пресеты (presets/):</label>
+      <label>Пресеты:</label>
       <select id="preset_select" class="preset-select" onchange="onPresetSelected()"></select>
       <button class="btn-ghost" onclick="applySelectedPreset()" title="Загрузить выбранный пресет">Загрузить</button>
-      <input type="text" id="preset_name" class="preset-input" placeholder="Имя нового пресета…">
+      <input type="text" id="preset_name" class="preset-input" placeholder="Имя пресета…">
       <button class="btn-ghost" onclick="saveCurrentAsPreset()" title="Сохранить текущие настройки в presets/">💾 Сохранить</button>
       <button class="btn-ghost danger" onclick="deleteSelectedPreset()" title="Удалить выбранный пресет">🗑</button>
+      <button class="btn-ghost" onclick="exportPhoneBackup()" title="Скачать PCAM_BKP_*.json для импорта через Restore в PhotonCamera на телефоне">📱 Экспорт в телефон</button>
+      <button class="btn-ghost" onclick="document.getElementById('phone_import_file').click()" title="Загрузить PCAM_BKP_*.json, созданный через Backup в PhotonCamera на телефоне">📥 Импорт с телефона</button>
+      <input type="file" id="phone_import_file" accept=".json,application/json" style="display:none" onchange="importPhoneBackup(this)">
     </div>
 
     <div class="settings-toolbar">
