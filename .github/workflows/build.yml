@@ -58,12 +58,17 @@ jobs:
           python3 -m venv /tmp/halide-venv
           /tmp/halide-venv/bin/pip install --quiet halide==21.0.0
           HALIDE_DIR=$(/tmp/halide-venv/bin/python -c "import halide; print(halide.install_dir())")
-          export LD_LIBRARY_PATH="$HALIDE_DIR/lib:$HALIDE_DIR/lib64:${LD_LIBRARY_PATH:-}"
+          HALIDE_CMAKE_DIR=$(dirname "$(find /tmp/halide-venv -name HalideConfig.cmake | head -n1)")
+          HALIDE_LIB_DIR=$(dirname "$(find /tmp/halide-venv -name 'libHalide.so*' | head -n1)")
+          echo "HALIDE_CMAKE_DIR=$HALIDE_CMAKE_DIR"
+          echo "HALIDE_LIB_DIR=$HALIDE_LIB_DIR"
+          export LD_LIBRARY_PATH="$HALIDE_LIB_DIR:$HALIDE_DIR/lib:$HALIDE_DIR/lib64:${LD_LIBRARY_PATH:-}"
 
           cmake -S PhotonCamera/app/src/main/cpp/esd4d -B build/esd4d -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-            -DCMAKE_PREFIX_PATH="$HALIDE_DIR" \
+            -DHalide_DIR="$HALIDE_CMAKE_DIR" \
+            -DCMAKE_PREFIX_PATH="/tmp/halide-venv;$HALIDE_DIR" \
             -DESD4D_FLOWNET=ON
           cmake --build build/esd4d --target esd4d_burst post_replay --parallel "$(nproc)"
 
@@ -184,9 +189,39 @@ jobs:
           export PATH="$HALIDE_U/bin:$HALIDE_U/lib:$PATH"
           NCNN_DIR=$(cygpath -m "$(pwd)")/deps/ncnn
 
+          mkdir -p D:/b
+          cat > D:/b/msvc_builtins.hpp <<'EOF'
+          #pragma once
+          #if defined(_MSC_VER) && !defined(__clang__)
+          #include <intrin.h>
+          static inline int __builtin_popcount(unsigned int x) noexcept {
+              return static_cast<int>(__popcnt(x));
+          }
+          static inline int __builtin_popcountll(unsigned long long x) noexcept {
+              return static_cast<int>(__popcnt64(x));
+          }
+          static inline int __builtin_ctz(unsigned int x) noexcept {
+              unsigned long idx = 0;
+              _BitScanForward(&idx, x);
+              return static_cast<int>(idx);
+          }
+          static inline int __builtin_ctzll(unsigned long long x) noexcept {
+              unsigned long idx = 0;
+              _BitScanForward64(&idx, x);
+              return static_cast<int>(idx);
+          }
+          static inline int __builtin_clz(unsigned int x) noexcept {
+              unsigned long idx = 0;
+              _BitScanReverse(&idx, x);
+              return static_cast<int>(31 - idx);
+          }
+          #endif
+          EOF
+
           cmake -S PhotonCamera/app/src/main/cpp/esd4d -B D:/b -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl \
+            -DCMAKE_CXX_FLAGS="/EHsc -FID:/b/msvc_builtins.hpp" \
             -DCMAKE_PREFIX_PATH="$NCNN_DIR;$HALIDE_DIR" \
             -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL \
             -DESD4D_CLANG:FILEPATH="$ESD4D_LLVM_DIR/bin/clang++.exe" \
