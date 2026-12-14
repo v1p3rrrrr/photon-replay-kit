@@ -6,7 +6,7 @@ const BASE_PRESET_KEYS = [
   'fixed_noise', 'gainmap', 'keep_intermediate', 'tunables'
 ];
 
-let SCHEMA = { sha: '', source: '', fields: [], main_sliders: [] };
+let SCHEMA = { sha: '', source: '', fields: [], main_sliders: [], warnings: [] };
 let BURSTS = [];
 let PRESETS = [];
 let VALUES = {};
@@ -79,7 +79,7 @@ async function loadState() {
   }
 }
 
-/* --- Presets API --- */
+/* --- Presets & Phone Backup API --- */
 async function refreshPresetsList(selectName = '') {
   try {
     PRESETS = await (await fetch('/api/presets')).json();
@@ -157,6 +157,66 @@ async function deleteSelectedPreset() {
     document.getElementById('preset_name').value = '';
     await refreshPresetsList();
   } catch(e) { alert('Ошибка удаления: ' + e); }
+}
+
+async function exportPhoneBackup() {
+  const name = document.getElementById('preset_name').value.trim() ||
+               document.getElementById('preset_select').value || '';
+  try {
+    const r = await fetch('/api/phone/export', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, VALUES, BASE })
+    });
+    const j = await r.json();
+    if (!j.ok) { alert('Ошибка экспорта: ' + j.error); return; }
+    // Ensure main_preferences float seekbars always contain a decimal point (.0)
+    // so BackupRestoreUtil.putJsonValueToEditor stores them as Float in SharedPreferences.
+    let jsonText = JSON.stringify(j.data, null, 2);
+    jsonText = jsonText.replace(
+      /"(pref_(?:noise|merge|sharpness|saturation|contrast|shadows)_seekbar_key)":\s*(-?\d+)(?=[,\s\r\n}])/g,
+      '"$1": $2.0'
+    );
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = j.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (e) {
+    alert('Ошибка экспорта: ' + e);
+  }
+}
+
+async function importPhoneBackup(inputEl) {
+  const file = inputEl.files && inputEl.files[0];
+  inputEl.value = '';
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const backup = JSON.parse(text);
+    const r = await fetch('/api/phone/import', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backup })
+    });
+    const j = await r.json();
+    if (!j.ok) { alert('Ошибка импорта: ' + j.error); return; }
+    VALUES = j.VALUES || {};
+    if (j.BASE) {
+      BASE = { ...BASE, ...j.BASE };
+    }
+    saveState();
+    updateModCount();
+    renderActiveTab();
+    renderSweepPanel();
+    const st = document.getElementById('status');
+    st.className = 'ok';
+    st.textContent = `Импортирован ${file.name} (осн.: ${j.imported_main}, tunable: ${Object.keys(VALUES).length} изм.)`;
+  } catch (e) {
+    alert('Ошибка чтения JSON бэкапа: ' + e);
+  }
 }
 
 /* --- Main Sliders & Tunables --- */
@@ -683,17 +743,19 @@ async function loadSchema(refresh = false) {
     } else {
       badge.textContent = `Схема не загружена (${SCHEMA.error || 'нет сети'})`;
     }
+    const warnBox = document.getElementById('schema_warnings');
+    if (warnBox) {
+      const warns = (SCHEMA.warnings || []).concat(SCHEMA.warning ? [SCHEMA.warning] : []);
+      if (warns.length) {
+        warnBox.innerHTML = '<b>⚠ Требуется проверка совместимости с PhotonCamera:</b><ul>' +
+          warns.map(w => `<li>${esc(w)}</li>`).join('') + '</ul>';
+        warnBox.style.display = 'block';
+      } else {
+        warnBox.style.display = 'none';
+      }
+    }
   } catch (e) {
     badge.textContent = 'Ошибка загрузки схемы';
-  }
-  const warnBox = document.getElementById('schema_warnings');
-  const warns = (SCHEMA.warnings || []).concat(SCHEMA.warning ? [SCHEMA.warning] : []);
-  if (warns.length) {
-    warnBox.innerHTML = '<b>⚠ Требуется проверка совместимости с PhotonCamera:</b><ul>' +
-      warns.map(w => `<li>${esc(w)}</li>`).join('') + '</ul>';
-    warnBox.style.display = 'block';
-  } else {
-    warnBox.style.display = 'none';
   }
   updateModCount();
   renderActiveTab();
@@ -903,7 +965,7 @@ function showSweepResults(sweep) {
     foot.appendChild(valSpan);
 
     const btns = document.createElement('div');
-    btns.className = 'sweep-mini-btn-group sweep-card-btns';
+    btns.className = 'sweep-card-btns';
 
     const exifBtn = document.createElement('button');
     exifBtn.className = 'sweep-mini-btn';
