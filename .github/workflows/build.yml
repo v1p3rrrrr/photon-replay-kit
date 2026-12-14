@@ -1,26 +1,23 @@
 name: build-binaries
-# Builds the two desktop replay tools from the pinned PhotonCamera commit and
-# attaches them to the run. On a public repository GitHub Actions minutes are
-# free and unlimited - no signup beyond your normal GitHub account.
-#
-# linux   : the authoritative artifact (WSL2 route, documented in README).
-# windows : EXPERIMENTAL native .exe build (no WSL). The pipeline C++ is
-#           plain C++17/Vulkan with no POSIX-isms; the only source change
-#           needed is patches/windows_port.patch (find "python" on Windows).
-#           continue-on-error keeps a red windows job from failing the run
-#           while it is being validated - the linux artifact stays green.
+# Builds desktop replay tools from PhotonCamera HEAD, runs E2E matrix checks,
+# and publishes ready-to-run bundles to the rolling "latest" GitHub Release.
 on:
   push:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
-  PHOTON_SHA: e6a3c22600b7233ae1bae2a4a549bbc45d7be48d
   NCNN_SHA: 66836942c4818fc3e13223d329dd9b4642604486
 
 jobs:
   linux:
     runs-on: ubuntu-24.04
+    outputs:
+      photon_sha: ${{ steps.photon_meta.outputs.sha }}
+      photon_msg: ${{ steps.photon_meta.outputs.msg }}
     steps:
       - uses: actions/checkout@v4
 
@@ -31,19 +28,19 @@ jobs:
             glslc glslang-tools spirv-tools libvulkan-dev mesa-vulkan-drivers \
             libomp-18-dev
 
-      - name: Clone PhotonCamera (pinned)
+      - name: Clone PhotonCamera and audit compatibility
+        id: photon_meta
         run: |
           git clone --filter=blob:none https://github.com/eszdman/PhotonCamera
-          # Desktop patch for post_replay: upstream hardcodes BGGR, which
-          # swaps red/blue in JPGs from RGGB sensors. Adds --cfa and --pref.
-          # IMPORTANT: the patch lives in THIS repo ($GITHUB_WORKSPACE), not
-          # inside the PhotonCamera clone. With `-C PhotonCamera` git resolves
-          # a relative path inside the clone, so pass an absolute path.
+          echo "sha=$(git -C PhotonCamera rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "msg=$(git -C PhotonCamera log -1 --pretty='%h %s')" >> "$GITHUB_OUTPUT"
           if [ ! -f "$GITHUB_WORKSPACE/patches/post_replay_args.patch" ]; then
             echo "patches/post_replay_args.patch is missing from this repo - commit and push it"
             exit 1
           fi
-          python3 -m gui.upstream_check --photon-dir PhotonCamera --patch patches/post_replay_args.patch --audit --summary-file "$GITHUB_STEP_SUMMARY"
+          python3 -m gui.upstream_check --photon-dir PhotonCamera \
+            --patch patches/post_replay_args.patch \
+            --audit --summary-file "$GITHUB_STEP_SUMMARY"
           git -C PhotonCamera apply "$GITHUB_WORKSPACE/patches/post_replay_args.patch"
 
       - name: Build ncnn (CPU)
@@ -58,22 +55,28 @@ jobs:
 
       - name: Build replay tools
         run: |
-          # Ninja generator: with the default Makefiles generator the same
-          # .spv shader rule is emitted into several consumers' build.make and
-          # a parallel build races on it ("Generating warp_floor.spv" twice,
-          # rename fails). Ninja keeps a single rule per output file.
           cmake -S PhotonCamera/app/src/main/cpp/esd4d -B build/esd4d -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DESD4D_FLOWNET=ON
           cmake --build build/esd4d --target esd4d_burst post_replay --parallel "$(nproc)"
           cp PhotonCamera/app/src/main/assets/models/flownet_flat.ncnn.* build/esd4d/
+          python3 - <<'EOF'
+          import json
+          from pathlib import Path
+          from gui.schema import discover_from_local
+          schema = discover_from_local()
+          Path("build/esd4d/tunables_schema.json").write_text(
+              json.dumps(schema, ensure_ascii=False, indent=2), encoding="utf-8"
+          )
+          EOF
 
-      - name: End-to-end synthetic test
+      - name: End-to-end matrix test
         run: |
           pip install --user numpy tifffile pillow
-          python3 make_test_burst.py /tmp/test_burst.zip --width 320 --height 240 --frames 4
-          python3 replay_burst.py /tmp/test_burst.zip -o /tmp --build "$GITHUB_WORKSPACE/build/esd4d"
+          python3 -m gui.upstream_check --photon-dir PhotonCamera \
+            --e2e --build "$GITHUB_WORKSPACE/build/esd4d" \
+            --summary-file "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -82,21 +85,15 @@ jobs:
             build/esd4d/esd4d_burst
             build/esd4d/flownet_flat.ncnn.param
             build/esd4d/flownet_flat.ncnn.bin
+            build/esd4d/tunables_schema.json
             build/esd4d/postpipeline/post_replay
           if-no-files-found: error
 
   windows:
     runs-on: windows-latest
-    continue-on-error: true   # experimental; do not fail the whole run
 
     env:
-      VULKAN_SDK_VERSION: 1.4.304.1   # PHOTON_SHA / NCNN_SHA are inherited from the workflow-level env
-      # The post-pipeline codegen (generate_settings_layout.py) runs clang++ on
-      # PostPipeline.hpp, which pulls in the runner's MSVC STL headers. STL 14.5x
-      # hard-rejects clang < 22 ("error STL1000: ... expected Clang 22 or newer"),
-      # and the image's standalone C:/Program Files/LLVM is older than that.
-      # This pin is a full official distribution; bump it when a newer runner
-      # STL starts demanding a newer clang.
+      VULKAN_SDK_VERSION: 1.4.304.1
       LLVM_VERSION: 23.1.7
 
     defaults:
@@ -109,8 +106,6 @@ jobs:
       - name: Install Vulkan SDK (silent, pinned)
         timeout-minutes: 15
         run: |
-          # Documented unattended install (Qt Installer Framework CLI):
-          # https://vulkan.lunarg.com/doc/view/latest/windows/getting_started.html
           curl -L -o vulkan-sdk.exe \
             "https://sdk.lunarg.com/sdk/download/${VULKAN_SDK_VERSION}/windows/vulkan-sdk.exe"
           ./vulkan-sdk.exe --accept-licenses --default-answer --confirm-command install
@@ -119,7 +114,6 @@ jobs:
           SDK_DIR=${SDK_DIR%/}
           echo "VULKAN_SDK=$(cygpath -w "$SDK_DIR")" >> "$GITHUB_ENV"
           echo "$(cygpath -w "$SDK_DIR")\\Bin" >> "$GITHUB_PATH"
-          # Build-time tools the pipeline's CMake files look up by name.
           for tool in glslc spirv-val spirv-dis; do
             "$SDK_DIR/Bin/$tool.exe" --version >/dev/null 2>&1 \
               || { echo "SDK is missing $tool.exe"; exit 1; }
@@ -129,10 +123,6 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
 
       - name: Install LLVM for the AST codegen (MSVC STL version gate)
-        # See the LLVM_VERSION comment above. Extracted to C:/ (~4 GB unpacked)
-        # because C:/clang+llvm-... is short enough for every command line and
-        # the C: drive has the space. cmake -E tar uses libarchive and reads
-        # .tar.xz without needing xz on PATH.
         timeout-minutes: 20
         run: |
           curl -L -o /c/llvm.tar.xz "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/clang+llvm-${LLVM_VERSION}-x86_64-pc-windows-msvc.tar.xz"
@@ -143,54 +133,26 @@ jobs:
           test -x "$LLVM_DIR/bin/clang++.exe" \
             || { echo "clang++.exe not found after extraction"; exit 1; }
           "$LLVM_DIR/bin/clang++.exe" --version
-          # Deliberately NOT prepended to GITHUB_PATH: once clang++.exe sits on
-          # PATH ahead of cl.exe, CMake's Ninja compiler detection promotes it
-          # to the PROJECT compiler and the whole tree switches from MSVC to
-          # GNU-driver clang. kompute then takes its non-MSVC-only
-          # "-Wall -Wextra -Wpedantic -Werror" branch (see its CMakeLists:
-          # `if(MSVC) else() ... endif()`) and dies on the UCRT deprecation of
-          # std::getenv in Manager.cpp. The AST codegen gets this clang through
-          # the explicit -DESD4D_CLANG in the build step instead (find_program
-          # honours a preset cache entry, PATH is not consulted at all).
           echo "ESD4D_LLVM_DIR=$LLVM_DIR" >> "$GITHUB_ENV"
 
-      - name: Clone PhotonCamera (pinned)
+      - name: Clone PhotonCamera and check patches
         run: |
-          # Git for Windows on the runner ships with core.autocrlf=true: a
-          # plain clone checks every text file out with CRLF (upstream has no
-          # .gitattributes). That kills esd4d's PatchKompute step, which runs
-          # "git apply" with the kompute-*.patch files from this clone against
-          # the pristine LF kompute tarball that FetchContent extracts - CRLF
-          # context lines cannot match LF sources ("patch does not apply" on
-          # every file of the first patch). Keep the checkout byte-identical
-          # to the linux job. (This repo's own patches keep working either
-          # way: with autocrlf on, git apply normalizes the CRLF *target* but
-          # never the patch itself, so only the kompute direction breaks.)
           git clone --filter=blob:none -c core.autocrlf=false \
             https://github.com/eszdman/PhotonCamera
-          # Belt and braces: whatever config a future runner image ships,
-          # the kompute patches must reach PatchKompute as pure LF.
           find PhotonCamera/app/src/main/cpp/esd4d/cmake -name 'kompute-*.patch' \
             -exec sed -i 's/\r$//' {} +
-          # Same desktop patch as linux, plus the Windows portability patch.
-          # The patches are copied INTO the clone first, so "git -C" resolves
-          # them no matter how absolute paths are spelled on the host.
+          python -m gui.upstream_check --photon-dir PhotonCamera \
+            --patch patches/post_replay_args.patch \
+            --patch patches/windows_port.patch
           cp patches/post_replay_args.patch patches/windows_port.patch PhotonCamera/
           git -C PhotonCamera apply post_replay_args.patch
           git -C PhotonCamera apply windows_port.patch
 
       - name: Build ncnn (CPU, static CRT)
         run: |
-          # Same LF discipline as the PhotonCamera clone above (ncnn compiles
-          # fine with CRLF too; this is about staying byte-identical to the
-          # linux job).
           git clone --filter=blob:none -c core.autocrlf=false \
             https://github.com/Tencent/ncnn deps/ncnn-src
           git -C deps/ncnn-src checkout "$NCNN_SHA"
-          # NCNN_BUILD_WITH_STATIC_CRT + MultiThreaded below = self-contained
-          # exes that do not need the VC++ redistributable on user machines.
-          # Pin MSVC explicitly: any clang++ that ever lands on PATH would
-          # otherwise silently take over the compiler detection.
           cmake -S deps/ncnn-src -B deps/ncnn-src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl \
             -DNCNN_VULKAN=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF \
@@ -200,14 +162,6 @@ jobs:
 
       - name: Build replay tools
         run: |
-          # Short build path on purpose: the post pipeline concatenates ~90
-          # generated shader ABI files into a single "cmake -E cat ... > file"
-          # rule, which ninja routes through cmd.exe (8191-char limit). From a
-          # workspace-length path that line overflows; from D:/b it is ~5.5k.
-          # (Same Ninja-vs-Makefiles shader-race reasoning as the linux job.)
-          # Compilers are pinned to cl on purpose: this build must stay MSVC
-          # (kompute compiles warning-free under it); the LLVM step's clang is
-          # for the AST codegen only, via ESD4D_CLANG below.
           cmake -S PhotonCamera/app/src/main/cpp/esd4d -B D:/b -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl \
@@ -219,29 +173,16 @@ jobs:
           cp PhotonCamera/app/src/main/assets/models/flownet_flat.ncnn.* D:/b/
           test -f D:/b/esd4d_burst.exe && test -f D:/b/postpipeline/post_replay.exe
 
-      - name: End-to-end synthetic test (lavapipe software Vulkan)
-        # Runners have no GPU: the pipeline executes on mesa's lavapipe.
-        # Non-fatal on purpose - the artifacts are already built by now; a
-        # failure here is still visible in the job log.
+      - name: End-to-end matrix test (lavapipe software Vulkan)
         timeout-minutes: 20
-        continue-on-error: true
         env:
-          # Belt and braces: only consulted when the process runs with a
-          # NON-elevated token - see the reg add below for why the registry
-          # is the mechanism that actually works on GitHub runners.
           VK_ICD_FILENAMES: 'D:\mesa\x64\lvp_icd.x86_64.json'
-          # Loader diagnostics. This one is read via plain getenv (not the
-          # secure variant), so unlike VK_ICD_FILENAMES it still works under
-          # the elevated runner token and tells us exactly what the loader
-          # sees if anything goes wrong.
           VK_LOADER_DEBUG: 'error,warn,info,driver'
         run: |
           python -m pip install --quiet numpy tifffile pillow
           curl -L -o mesa.7z \
             https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z
           7z x -y mesa.7z -oD:/mesa >/dev/null
-          # The shipped ICD manifest points at a relative dll path; make it
-          # absolute so the Vulkan loader finds it from any working dir.
           python - <<'EOF'
           import json, pathlib
           icd = pathlib.Path("D:/mesa/x64/lvp_icd.x86_64.json")
@@ -249,24 +190,10 @@ jobs:
           manifest["ICD"]["library_path"] = str(pathlib.Path("D:/mesa/x64/vulkan_lvp.dll"))
           icd.write_text(json.dumps(manifest))
           EOF
-          # GitHub's Windows runners execute every step with an elevated
-          # (High integrity) token. The Vulkan loader deliberately IGNORES
-          # VK_ICD_FILENAMES / VK_DRIVER_FILES for such processes (see
-          # loader_secure_getenv in the Vulkan-Loader sources: "Loader is
-          # running with elevated permissions. Environment variable %s will
-          # be ignored") - with no GPU on the runner that leaves zero ICDs
-          # and vkCreateInstance dies with ErrorIncompatibleDriver, exactly
-          # what the first windows runs showed. Register the ICD manifest in
-          # the machine-wide registry instead - the same mechanism real
-          # Windows machines use for GPU drivers, and what GitHub's Vulkan
-          # CI actions do for lavapipe. MSYS_NO_PATHCONV stops Git-bash from
-          # rewriting the /v /t /d /f switches into filesystem paths.
           MSYS_NO_PATHCONV=1 reg add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' \
             /v 'D:\mesa\x64\lvp_icd.x86_64.json' /t REG_DWORD /d 0 /f
-          # Independent verdict on whether the loader now sees lavapipe.
           vulkaninfo --summary 2>&1 | head -40 || true
-          python make_test_burst.py "$RUNNER_TEMP/test_burst.zip" --width 320 --height 240 --frames 4
-          python replay_burst.py "$RUNNER_TEMP/test_burst.zip" -o "$RUNNER_TEMP/out" --build D:/b
+          python -m gui.upstream_check --photon-dir PhotonCamera --e2e --build D:/b
 
       - name: Collect artifacts
         run: |
@@ -274,22 +201,25 @@ jobs:
           cp D:/b/esd4d_burst.exe artifacts/
           cp D:/b/flownet_flat.ncnn.* artifacts/
           cp D:/b/postpipeline/post_replay.exe artifacts/postpipeline/
-          # Bundle the redistributable Vulkan loader so the zip also works on
-          # machines without a GPU driver (those have no System32
-          # vulkan-1.dll). Recent SDKs no longer keep the dll inside Bin/ -
-          # the installer deploys the runtime system-wide (that system copy
-          # is what the e2e step ran on) - so look in the usual places and
-          # take the first hit.
           LOADER=""
           for c in "$(cygpath -u "$VULKAN_SDK")/Bin/vulkan-1.dll" \
                     "$(cygpath -u "$VULKAN_SDK")/Runtime/x64/vulkan-1.dll" \
                     /c/Windows/System32/vulkan-1.dll; do
             [ -f "$c" ] && LOADER="$c" && break
           done
-          [ -n "$LOADER" ] || { echo "vulkan-1.dll not found (SDK Bin/, SDK Runtime/x64/, System32)"; exit 1; }
+          [ -n "$LOADER" ] || { echo "vulkan-1.dll not found"; exit 1; }
           echo "bundling Vulkan loader: $LOADER"
           cp "$LOADER" artifacts/
           cp "$LOADER" artifacts/postpipeline/
+          python - <<'EOF'
+          import json
+          from pathlib import Path
+          from gui.schema import discover_from_local
+          schema = discover_from_local()
+          Path("artifacts/tunables_schema.json").write_text(
+              json.dumps(schema, ensure_ascii=False, indent=2), encoding="utf-8"
+          )
+          EOF
 
       - uses: actions/upload-artifact@v4
         with:
@@ -299,6 +229,101 @@ jobs:
             artifacts/flownet_flat.ncnn.param
             artifacts/flownet_flat.ncnn.bin
             artifacts/vulkan-1.dll
+            artifacts/tunables_schema.json
             artifacts/postpipeline/post_replay.exe
             artifacts/postpipeline/vulkan-1.dll
           if-no-files-found: error
+
+  release:
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: photon-replay-binaries-windows-x64
+          path: tmp_win
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: photon-replay-binaries-linux-x64
+          path: tmp_linux
+
+      - name: Package release bundles
+        run: |
+          python3 - <<'EOF'
+          from pathlib import Path
+          import zipfile
+
+          def pack_bundle(zip_path, bin_dir, extra_files, exec_names):
+              zip_path.parent.mkdir(parents=True, exist_ok=True)
+              with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  def add_file(src, arc):
+                      info = zipfile.ZipInfo.from_file(src, arc)
+                      if src.name in exec_names:
+                          info.external_attr = (0o100755 << 16)
+                      with open(src, "rb") as fh:
+                          zf.writestr(info, fh.read())
+
+                  for name in ["replay_gui.py", "replay_burst.py", "make_test_burst.py", *extra_files]:
+                      p = Path(name)
+                      if p.is_file():
+                          add_file(p, name)
+
+                  watch = Path("patches/upstream_watch.json")
+                  if watch.is_file():
+                      add_file(watch, "patches/upstream_watch.json")
+
+                  for p in sorted(Path("gui").rglob("*")):
+                      if p.is_file() and "__pycache__" not in p.parts:
+                          add_file(p, p.as_posix())
+
+                  for p in sorted(Path(bin_dir).rglob("*")):
+                      if p.is_file():
+                          rel = p.relative_to(bin_dir).as_posix()
+                          add_file(p, f"build/esd4d/{rel}")
+
+                  zf.writestr(zipfile.ZipInfo("burst/"), b"")
+
+          pack_bundle(
+              Path("dist/photon-replay-kit-windows-x64.zip"),
+              "tmp_win",
+              ["start_gui.bat"],
+              set(),
+          )
+          pack_bundle(
+              Path("dist/photon-replay-kit-linux-x64.zip"),
+              "tmp_linux",
+              ["start_gui.sh", "setup_quick.sh"],
+              {"esd4d_burst", "post_replay", "start_gui.sh", "setup_quick.sh"},
+          )
+          EOF
+
+      - name: Publish rolling latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PHOTON_SHA: ${{ needs.linux.outputs.photon_sha }}
+          PHOTON_MSG: ${{ needs.linux.outputs.photon_msg }}
+        run: |
+          cat > release_notes.md <<EOF
+          Готовый настольный стенд PhotonCamera Replay Studio (Windows + Linux).
+          - **PhotonCamera HEAD:** \`${PHOTON_SHA}\` (${PHOTON_MSG})
+          - **Как запустить на Windows:** распакуйте \`photon-replay-kit-windows-x64.zip\`, положите бёрсты в \`burst/\` (или выберите из загрузок) и запустите \`start_gui.bat\`.
+          - **Как запустить на Linux / WSL2:** распакуйте \`photon-replay-kit-linux-x64.zip\` и запустите \`./start_gui.sh\` (на чистой системе предварительно выполните \`./setup_quick.sh\`).
+          EOF
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin latest
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest dist/*.zip --clobber
+            gh release edit latest --title "PhotonCamera Desktop Replay Kit (Latest)" --notes-file release_notes.md
+          else
+            gh release create latest dist/*.zip --target "$GITHUB_SHA" \
+              --title "PhotonCamera Desktop Replay Kit (Latest)" --notes-file release_notes.md
+          fi
