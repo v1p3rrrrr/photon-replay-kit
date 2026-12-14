@@ -43,6 +43,7 @@ jobs:
             echo "patches/post_replay_args.patch is missing from this repo - commit and push it"
             exit 1
           fi
+          python3 -m gui.upstream_check --photon-dir PhotonCamera --patch patches/post_replay_args.patch --audit --summary-file "$GITHUB_STEP_SUMMARY"
           git -C PhotonCamera apply "$GITHUB_WORKSPACE/patches/post_replay_args.patch"
 
       - name: Build ncnn (CPU)

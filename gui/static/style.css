@@ -292,3 +292,15 @@ pre {
   padding: 36px 16px; text-align: center; color: var(--dim);
   border: 1px dashed var(--border); border-radius: 10px; font-size: 13px;
 }
+.warn-banner {
+  max-width: 1640px;
+  margin: 12px auto 0;
+  padding: 10px 16px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: 10px;
+  color: #fcd34d;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.warn-banner ul { margin: 4px 0 0; padding-left: 18px; }

@@ -1,0 +1,73 @@
+{
+  "baseline_sha": "7fd91a8f38ede0df2b8cb9802e83d6fdec57e9e3",
+  "files": {
+    "app/src/main/cpp/esd4d/tools/burst_replay.cpp": {
+      "sha": "3601c51ea83d978fdfb4561e5af8c046a1f75078",
+      "reason": "CLI и формат manifest.txt для esd4d_burst"
+    },
+    "app/src/main/cpp/postpipeline/tools/replay.cpp": {
+      "sha": "0f9c78b6d3630236f1ee8b6fda55785eb71b76c1",
+      "reason": "CLI и параметры запуска post_replay"
+    },
+    "app/src/main/cpp/esd4d/Burst.hpp": {
+      "sha": "fee1b857e8639da17835ea3569ddfbcf4baa8809",
+      "reason": "Поля BurstOptions / BurstResult"
+    },
+    "app/src/main/cpp/postpipeline/PostPipeline.hpp": {
+      "sha": "050d04e6c7ac5456854462df23d4901bddac2efd",
+      "reason": "Поля PostPipelineSettings / ToneSettings / DisplaySettings"
+    },
+    "app/src/main/cpp/postpipeline/PostPipeline.cpp": {
+      "sha": "22f1e500dc4ca2023772ed2e885644c550c029dc",
+      "reason": "Граф нод постобработки и enum Denoiser"
+    },
+    "app/src/main/cpp/esd4d/CMakeLists.txt": {
+      "sha": "f4c961581db7aed8434851fdbf95a7a4fbbed3f2",
+      "reason": "Зависимости, вшиваемые модели (cmrc) и цели сборки"
+    },
+    "app/src/main/cpp/esd4d/cmake/Ncnn.cmake": {
+      "sha": "e84da3fb00c129bb500ab57e37b2c41b1d477412",
+      "reason": "Версия / опции сборки библиотеки ncnn"
+    },
+    "app/src/main/cpp/shaders/CMakeLists.txt": {
+      "sha": "c967280bc55fceb936e9a609f7c7f6ad464b8c90",
+      "reason": "Генерация шейдеров (windows_port.patch)"
+    },
+    "app/src/main/java/com/particlesdevs/photoncamera/processing/render/Converter.java": {
+      "sha": "e4de39aab53a27238b974fadda76b6ceefff54ce",
+      "reason": "Математика цветовых матриц (compute_color_matrix в replay_burst.py)"
+    },
+    "app/src/main/java/com/particlesdevs/photoncamera/processing/render/Parameters.java": {
+      "sha": "c6ca7f4f19fb73c4dcf0d1eb525a8ee92f6eabcf",
+      "reason": "Чтение калибровок сенсора и ReCalcColor"
+    },
+    "app/src/main/java/com/particlesdevs/photoncamera/processing/postpipeline/NativePost.java": {
+      "sha": "80b7bc2a8fba07c7243522a5573c9bdd0a025e41",
+      "reason": "Мост Java -> C++ (шум, главные ползунки, матрицы)"
+    },
+    "app/src/main/java/com/particlesdevs/photoncamera/processing/processor/HdrxProcessor.java": {
+      "sha": "09e7fead9396d17e0f54ee4fc06954078a8981b1",
+      "reason": "Связка ESD4D -> PostPipeline и параметры DNG-бёрста"
+    },
+    "app/src/main/cpp/postpipeline/nodes/Initial.cpp": {
+      "sha": "2a130f5cacf29d6279920bc7b8eb266e128b4967",
+      "reason": "Параметры и вызов шейдера initial.glsl"
+    },
+    "app/src/main/cpp/postpipeline/nodes/ModernInitial.cpp": {
+      "sha": "0c63c83e92e81a395eaba7ba4db2d1e6bcbd114e",
+      "reason": "Альтернативный тон-пайплайн ModernInitial"
+    },
+    "app/src/main/res/xml/preferences.xml": {
+      "sha": "d8e3f4f57fb3e67a5c6f97a7fa52191d632efc25",
+      "reason": "Слайдеры главного окна настроек"
+    },
+    "app/src/main/res/values/default_prefs.xml": {
+      "sha": "f257082bc48d8aa4f8bbdeddcacbd7be010b8dc0",
+      "reason": "Дефолтные значения слайдеров"
+    },
+    "initial.glsl": {
+      "sha": "461648185075f0c5076ccde27272ce6d86ac4900",
+      "reason": "Шейдер цвета/тона (порядок матриц, saturate, contrast)"
+    }
+  }
+}

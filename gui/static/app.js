@@ -686,6 +686,15 @@ async function loadSchema(refresh = false) {
   } catch (e) {
     badge.textContent = 'Ошибка загрузки схемы';
   }
+  const warnBox = document.getElementById('schema_warnings');
+  const warns = (SCHEMA.warnings || []).concat(SCHEMA.warning ? [SCHEMA.warning] : []);
+  if (warns.length) {
+    warnBox.innerHTML = '<b>⚠ Требуется проверка совместимости с PhotonCamera:</b><ul>' +
+      warns.map(w => `<li>${esc(w)}</li>`).join('') + '</ul>';
+    warnBox.style.display = 'block';
+  } else {
+    warnBox.style.display = 'none';
+  }
   updateModCount();
   renderActiveTab();
   renderSweepPanel();
