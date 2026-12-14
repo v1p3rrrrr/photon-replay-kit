@@ -1,26 +1,24 @@
 diff --git a/app/src/main/cpp/esd4d/tools/burst_replay.cpp b/app/src/main/cpp/esd4d/tools/burst_replay.cpp
-index 4b19d20..a831c4e 100644
+index 0000000..1111111 100644
 --- a/app/src/main/cpp/esd4d/tools/burst_replay.cpp
 +++ b/app/src/main/cpp/esd4d/tools/burst_replay.cpp
-@@ -52,15 +52,17 @@ int main(int argc, char** argv) try {
-     else
-         throw std::runtime_error("Unknown or unavailable matcher: " + motion);
+@@ -54,5 +54,6 @@ int main(int argc, char** argv) try {
+     photon::CaptureTimings wall, gpu, worker;
      bool fixedNoise = false;
 +    std::filesystem::path exportKernelsPath;
+     std::int64_t exposureNs = 0;
+     photon::esd4d::HotPixelStats hotPixels;
      for (int i = 3; i < argc; ++i) {
-         std::string flag = argv[i];
-         if (flag == "--fixed-noise") fixedNoise = true;
-         else if (flag == "--tunables" && i + 1 < argc) {
-             std::ifstream settings(argv[++i]);
-             if (!settings) throw std::runtime_error("Cannot open tunables file: " + std::string(argv[i]));
-             photon::tuning::inject(options.tunables, settings);
-         } else if (flag == "--pipeline-cache" && i + 1 < argc) options.pipelineCacheDirectory = argv[++i];
+@@ -70,6 +71,7 @@ int main(int argc, char** argv) try {
+         else if (flag == "--hot-pixel-dir" && i + 1 < argc) options.hotPixelDirectory = argv[++i];
+         else if (flag == "--exposure-ns" && i + 1 < argc) exposureNs = std::stoll(argv[++i]);
          else if (flag == "--merge-strength" && i + 1 < argc) options.mergeStrength = std::stof(argv[++i]);
 +        else if (flag == "--export-kernels" && i + 1 < argc) exportKernelsPath = argv[++i];
          else throw std::runtime_error("Invalid option: " + flag);
      }
      if (fixedNoise) options.tunables.enableAdaptiveNoise = false;
-@@ -99,6 +101,31 @@ int main(int argc, char** argv) try {
+@@ -127,7 +129,32 @@ int main(int argc, char** argv) try {
+     out.open(argv[2], std::ios::binary);
      out.write(reinterpret_cast<const char*>(result.normalizedBayer.data()),
                result.normalizedBayer.size() * 2);
      out.close();
