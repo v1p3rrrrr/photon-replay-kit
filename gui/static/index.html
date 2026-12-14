@@ -34,8 +34,25 @@
       <input type="text" id="preset_name" class="preset-input" placeholder="Имя пресета…">
       <button class="btn-ghost" onclick="saveCurrentAsPreset()" title="Сохранить текущие настройки в presets/">💾 Сохранить</button>
       <button class="btn-ghost danger" onclick="deleteSelectedPreset()" title="Удалить выбранный пресет">🗑</button>
-      <button class="btn-ghost" onclick="exportPhoneBackup()" title="Скачать PCAM_BKP_*.json для импорта через Restore в PhotonCamera на телефоне">📱 Экспорт в телефон</button>
-      <button class="btn-ghost" onclick="document.getElementById('phone_import_file').click()" title="Загрузить PCAM_BKP_*.json, созданный через Backup в PhotonCamera на телефоне">📥 Импорт с телефона</button>
+    </div>
+
+    <!-- Phone Backup / Restore Bar with Section Checkboxes -->
+    <div class="preset-bar phone-bar">
+      <label>Телефон (PCAM_BKP):</label>
+      <label class="sec-chk" title="Экспортировать секцию tunable_settings (все вкладки Tunable)">
+        <input type="checkbox" id="exp_sec_tunable" checked onchange="onExportSectionChange()"> Tunable
+      </label>
+      <label class="sec-chk" title="Экспортировать секцию main_preferences (основные ползунки)">
+        <input type="checkbox" id="exp_sec_settings" checked onchange="onExportSectionChange()"> Settings
+      </label>
+      <label class="sec-chk" title="Экспортировать секцию per_lens_settings (настройки по объективам)">
+        <input type="checkbox" id="exp_sec_per_lens" onchange="onExportSectionChange()"> Per-lens
+      </label>
+      <label class="sec-chk" title="Экспортировать секцию adaptive_noise_model (если была импортирована с телефона)">
+        <input type="checkbox" id="exp_sec_noise" onchange="onExportSectionChange()"> Noise
+      </label>
+      <button class="btn-ghost" onclick="exportPhoneBackup()" title="Скачать PCAM_BKP_*.json с выбранными секциями">📱 Экспорт в телефон</button>
+      <button class="btn-ghost" onclick="document.getElementById('phone_import_file').click()" title="Загрузить PCAM_BKP_*.json с телефона (обновит только присутствующие в файле секции)">📥 Импорт с телефона</button>
       <input type="file" id="phone_import_file" accept=".json,application/json" style="display:none" onchange="importPhoneBackup(this)">
     </div>
 
@@ -95,6 +112,10 @@
   </div>
 </div>
 
-<script src="/static/app.js"></script>
+<script src="/static/state.js"></script>
+<script src="/static/presets.js"></script>
+<script src="/static/sweep.js"></script>
+<script src="/static/ui.js"></script>
+<script src="/static/runner.js"></script>
 </body>
 </html>

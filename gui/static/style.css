@@ -304,3 +304,6 @@ pre {
   line-height: 1.5;
 }
 .warn-banner ul { margin: 4px 0 0; padding-left: 18px; }
+.phone-bar { background: #0d1118; }
+.sec-chk { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text) !important; cursor: pointer; user-select: none; }
+.sec-chk input { accent-color: var(--accent); cursor: pointer; margin: 0; }

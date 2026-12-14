@@ -1,4 +1,4 @@
-"""Disk persistence for last UI state, named presets, and PhotonCamera phone backup export/import."""
+"""Disk persistence for last UI state, named presets, and section-aware PhotonCamera backup export/import."""
 from datetime import datetime
 import json
 import re
@@ -19,8 +19,6 @@ PHONE_MAIN_SLIDER_KEYS = {
     "shadows":          "pref_shadows_seekbar_key",
 }
 
-# Standard defaults from default_prefs.xml so exporting without a prior phone import
-# never wipes essential camera preferences when restored on the phone.
 DEFAULT_PHONE_MAIN_PREFS = {
     "pref_hdrx_key": True,
     "pref_hdrx_nr_key": True,
@@ -115,10 +113,26 @@ def field_backup_key(field):
     return f"{field['group']}.{field['name']}"
 
 
+def load_phone_base():
+    if PHONE_BASE_FILE.is_file():
+        try:
+            data = json.loads(PHONE_BASE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
 def export_phone_backup(payload, schema):
-    """Build a PhotonCamera-compatible PCAM_BKP_*.json from current studio state."""
+    """Build a PhotonCamera PCAM_BKP_*.json containing only the user-selected sections."""
     values = payload.get("VALUES") or {}
     base = payload.get("BASE") or {}
+    sections = set(payload.get("sections") or ["tunable"])
+    valid_sections = sections & {"tunable", "settings", "per_lens", "noise_model"}
+    if not valid_sections:
+        raise UserError("выберите хотя бы одну секцию для экспорта (Tunable, Settings, Per-lens или Noise)")
+
     raw_name = (payload.get("name") or "").strip()
     safe_tag = re.sub(r"[^A-Za-z0-9_]+", "_", raw_name).strip("_")
     if not safe_tag:
@@ -127,12 +141,7 @@ def export_phone_backup(payload, schema):
     if not filename.endswith(".json"):
         filename += ".json"
 
-    phone_base = {}
-    if PHONE_BASE_FILE.is_file():
-        try:
-            phone_base = json.loads(PHONE_BASE_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            phone_base = {}
+    phone_base = load_phone_base()
 
     slider_defaults = {s["id"]: float(s["default"]) for s in (schema.get("main_sliders") or [])}
     slider_floats = {}
@@ -144,27 +153,33 @@ def export_phone_backup(payload, schema):
             f_val = slider_defaults.get(s_id, 0.0)
         slider_floats[android_key] = round(f_val, 4)
 
-    main_prefs = dict(DEFAULT_PHONE_MAIN_PREFS)
-    if isinstance(phone_base.get("main_preferences"), dict):
-        main_prefs.update(phone_base["main_preferences"])
-    main_prefs.update(slider_floats)
+    export_data = {}
 
-    export_data = {"main_preferences": main_prefs}
+    if "settings" in valid_sections:
+        main_prefs = dict(DEFAULT_PHONE_MAIN_PREFS)
+        if isinstance(phone_base.get("main_preferences"), dict):
+            main_prefs.update(phone_base["main_preferences"])
+        main_prefs.update(slider_floats)
+        export_data["main_preferences"] = main_prefs
 
-    if isinstance(phone_base.get("per_lens_settings"), list):
-        lenses = []
-        for lens in phone_base["per_lens_settings"]:
-            if isinstance(lens, dict) and isinstance(lens.get("settings"), dict):
-                updated_settings = dict(lens["settings"])
-                updated_settings.update(slider_floats)
-                lenses.append({"id": lens.get("id", "0"), "settings": updated_settings})
-            else:
-                lenses.append(lens)
-        if lenses:
+    if "per_lens" in valid_sections:
+        if isinstance(phone_base.get("per_lens_settings"), list) and phone_base["per_lens_settings"]:
+            lenses = []
+            for lens in phone_base["per_lens_settings"]:
+                if isinstance(lens, dict) and isinstance(lens.get("settings"), dict):
+                    updated_settings = dict(lens["settings"])
+                    updated_settings.update(slider_floats)
+                    lenses.append({"id": lens.get("id", "0"), "settings": updated_settings})
+                else:
+                    lenses.append(lens)
             export_data["per_lens_settings"] = lenses
+        else:
+            lens0 = dict(DEFAULT_PHONE_MAIN_PREFS)
+            lens0.update(slider_floats)
+            export_data["per_lens_settings"] = [{"id": "0", "settings": lens0}]
 
-    if "adaptive_noise_model" in phone_base:
-        export_data["adaptive_noise_model"] = phone_base["adaptive_noise_model"]
+    if "noise_model" in valid_sections:
+        export_data["adaptive_noise_model"] = phone_base.get("adaptive_noise_model") or []
 
     export_data["metadata"] = {
         "version": "2.3",
@@ -172,79 +187,93 @@ def export_phone_backup(payload, schema):
         "timestamp": str(int(time.time() * 1000)),
     }
 
-    tunable_out = {}
-    if isinstance(phone_base.get("tunable_settings"), dict):
-        for k, v in phone_base["tunable_settings"].items():
-            if k.startswith("_"):
-                tunable_out[k] = v
+    if "tunable" in valid_sections:
+        tunable_out = {}
+        if isinstance(phone_base.get("tunable_settings"), dict):
+            for k, v in phone_base["tunable_settings"].items():
+                if str(k).startswith("_"):
+                    tunable_out[k] = v
 
-    for f in schema.get("fields") or []:
-        ftype = f.get("type")
-        if ftype == "FILE":
-            continue
-        bkey = field_backup_key(f)
-        fkey = f["key"]
-        if bkey == "ESD4D.alignerSelect" and fkey not in values:
-            motion = base.get("motion")
-            raw_val = motion if motion in ("halide", "flownet", "off") else f.get("default")
-        elif fkey in values:
-            raw_val = values[fkey]
-        else:
-            raw_val = f.get("default")
+        for f in schema.get("fields") or []:
+            ftype = f.get("type")
+            if ftype == "FILE":
+                continue
+            bkey = field_backup_key(f)
+            fkey = f["key"]
+            if bkey == "ESD4D.alignerSelect" and fkey not in values:
+                motion = base.get("motion")
+                raw_val = motion if motion in ("halide", "flownet", "off") else f.get("default")
+            elif fkey in values:
+                raw_val = values[fkey]
+            else:
+                raw_val = f.get("default")
 
-        if ftype == "CHOICE":
-            tunable_out[bkey] = str(raw_val)
-        elif ftype == "BOOLEAN":
-            is_true = raw_val is True or str(raw_val).lower() in ("true", "1")
-            tunable_out[bkey] = 1 if is_true else 0
-        elif ftype == "INTEGER":
-            tunable_out[bkey] = int(round(float(raw_val)))
-        elif ftype == "DECIMAL":
-            tunable_out[bkey] = round(float(raw_val), 6)
+            if ftype == "CHOICE":
+                tunable_out[bkey] = str(raw_val)
+            elif ftype == "BOOLEAN":
+                is_true = raw_val is True or str(raw_val).lower() in ("true", "1")
+                tunable_out[bkey] = 1 if is_true else 0
+            elif ftype == "INTEGER":
+                tunable_out[bkey] = int(round(float(raw_val)))
+            elif ftype == "DECIMAL":
+                tunable_out[bkey] = round(float(raw_val), 6)
 
-    export_data["tunable_settings"] = tunable_out
+        export_data["tunable_settings"] = tunable_out
+
     return filename, export_data
 
 
 def import_phone_backup(payload, schema):
-    """Import a PhotonCamera PCAM_BKP_*.json backup into studio VALUES and BASE."""
+    """Import only the sections present in a PhotonCamera PCAM_BKP_*.json backup."""
     backup = payload.get("backup")
     if not isinstance(backup, dict):
         raise UserError("некорректный JSON-файл бэкапа PhotonCamera")
-    if "tunable_settings" not in backup and "main_preferences" not in backup:
-        raise UserError("в JSON не найдены секции tunable_settings или main_preferences")
 
+    known_sections = ("tunable_settings", "main_preferences", "per_lens_settings", "adaptive_noise_model")
+    present_sections = [s for s in known_sections if s in backup]
+    if not present_sections:
+        raise UserError("в JSON не найдены секции PhotonCamera (tunable_settings, main_preferences, per_lens_settings)")
+
+    # Merge only the present sections into _phone_base.json without wiping other stored sections
+    phone_base = load_phone_base()
+    for sec in (*known_sections, "cameras_preferences", "devices_preferences", "metadata"):
+        if sec in backup:
+            phone_base[sec] = backup[sec]
     PRESETS_DIR.mkdir(parents=True, exist_ok=True)
-    PHONE_BASE_FILE.write_text(json.dumps(backup, ensure_ascii=False, indent=2), encoding="utf-8")
+    PHONE_BASE_FILE.write_text(json.dumps(phone_base, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    main_src = {}
-    if isinstance(backup.get("main_preferences"), dict):
-        main_src.update(backup["main_preferences"])
-    if isinstance(backup.get("per_lens_settings"), list) and backup["per_lens_settings"]:
-        first_lens = backup["per_lens_settings"][0]
-        if isinstance(first_lens, dict) and isinstance(first_lens.get("settings"), dict):
-            main_src.update(first_lens["settings"])
+    has_main = ("main_preferences" in backup) or ("per_lens_settings" in backup)
+    has_tunables = isinstance(backup.get("tunable_settings"), dict)
 
     new_base = {}
     imported_main = 0
-    for s_id, android_key in PHONE_MAIN_SLIDER_KEYS.items():
-        if android_key in main_src:
-            try:
-                new_base[s_id] = round(float(main_src[android_key]), 6)
-                imported_main += 1
-            except (ValueError, TypeError):
-                pass
+    if has_main:
+        main_src = {}
+        if isinstance(backup.get("main_preferences"), dict):
+            main_src.update(backup["main_preferences"])
+        if isinstance(backup.get("per_lens_settings"), list) and backup["per_lens_settings"]:
+            first_lens = backup["per_lens_settings"][0]
+            if isinstance(first_lens, dict) and isinstance(first_lens.get("settings"), dict):
+                main_src.update(first_lens["settings"])
 
-    by_bkey = {}
-    for f in schema.get("fields") or []:
-        by_bkey[field_backup_key(f)] = f
-        by_bkey[f["key"]] = f
+        for s_id, android_key in PHONE_MAIN_SLIDER_KEYS.items():
+            if android_key in main_src:
+                try:
+                    new_base[s_id] = round(float(main_src[android_key]), 6)
+                    imported_main += 1
+                except (ValueError, TypeError):
+                    pass
 
-    new_values = {}
+    new_values = None
     imported_tunables = 0
-    tun_src = backup.get("tunable_settings")
-    if isinstance(tun_src, dict):
-        for bkey, raw_val in tun_src.items():
+    if has_tunables:
+        new_values = {}
+        by_bkey = {}
+        for f in schema.get("fields") or []:
+            by_bkey[field_backup_key(f)] = f
+            by_bkey[f["key"]] = f
+
+        for bkey, raw_val in backup["tunable_settings"].items():
             if raw_val is None or str(bkey).startswith("_"):
                 continue
             f = by_bkey.get(bkey)
@@ -282,8 +311,11 @@ def import_phone_backup(payload, schema):
 
     return {
         "ok": True,
+        "has_main": has_main,
+        "has_tunables": has_tunables,
         "VALUES": new_values,
         "BASE": new_base,
         "imported_main": imported_main,
         "imported_tunables": imported_tunables,
+        "sections": present_sections,
     }
