@@ -217,11 +217,16 @@ jobs:
           }
           #endif
           EOF
+          cat > D:/b/msvc_builtins.cmake <<'EOF'
+          if(MSVC)
+              add_compile_options("/FID:/b/msvc_builtins.hpp")
+          endif()
+          EOF
 
-          cmake -S PhotonCamera/app/src/main/cpp/esd4d -B D:/b -G Ninja \
+          MSYS_NO_PATHCONV=1 cmake -S PhotonCamera/app/src/main/cpp/esd4d -B D:/b -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl \
-            -DCMAKE_CXX_FLAGS="/EHsc -FID:/b/msvc_builtins.hpp" \
+            -DCMAKE_PROJECT_INCLUDE="D:/b/msvc_builtins.cmake" \
             -DCMAKE_PREFIX_PATH="$NCNN_DIR;$HALIDE_DIR" \
             -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL \
             -DESD4D_CLANG:FILEPATH="$ESD4D_LLVM_DIR/bin/clang++.exe" \
