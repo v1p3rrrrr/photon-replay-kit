@@ -228,7 +228,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl \
             -DCMAKE_PROJECT_INCLUDE="D:/b/msvc_builtins.cmake" \
-            -DHalide_TARGET=x86-64-windows-sse41-avx-avx2-fma-f16c
+            -DHalide_TARGET=x86-64-windows-sse41-avx-avx2-fma-f16c \
             -DCMAKE_PREFIX_PATH="$NCNN_DIR;$HALIDE_DIR" \
             -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL \
             -DESD4D_CLANG:FILEPATH="$ESD4D_LLVM_DIR/bin/clang++.exe" \
