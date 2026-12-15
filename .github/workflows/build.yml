@@ -315,6 +315,7 @@ jobs:
           name: photon-replay-binaries-windows-x64
           path: |
             artifacts/esd4d_burst.exe
+            artifacts/craw_unpack.exe
             artifacts/photon_histogram.dll
             artifacts/flownet_flat.ncnn.param
             artifacts/flownet_flat.ncnn.bin
