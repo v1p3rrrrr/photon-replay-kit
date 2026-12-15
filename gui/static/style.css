@@ -307,3 +307,17 @@ pre {
 .phone-bar { background: #0d1118; }
 .sec-chk { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text) !important; cursor: pointer; user-select: none; }
 .sec-chk input { accent-color: var(--accent); cursor: pointer; margin: 0; }
+.cam-info {
+  padding: 8px 14px;
+  background: #0e1420;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+.cam-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cam-line b { color: var(--text); font-weight: 600; }
+.cam-pill {
+  font-family: var(--mono); font-size: 11px; padding: 1px 7px; border-radius: 99px;
+  background: var(--card); border: 1px solid var(--border); color: #93c5fd;
+}
+.cam-pill.ok { border-color: rgba(52,211,153,0.45); color: var(--ok); }

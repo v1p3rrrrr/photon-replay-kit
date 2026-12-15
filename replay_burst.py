@@ -29,6 +29,7 @@ from pathlib import Path
 
 import numpy as np
 import tifffile
+from gui.noise_store import lookup_noise_prior
 
 # Android SENSOR_INFO_COLOR_FILTER_ARRANGEMENT codes
 CFA_CODES = {(0, 1, 1, 2): 0, (1, 0, 2, 1): 1, (1, 2, 0, 1): 2, (2, 1, 1, 0): 3}
@@ -103,6 +104,12 @@ def parse_args():
                    help="override white point (AsShotNeutral) as r,g,b")
     p.add_argument("--matrix", type=str, default=None,
                    help="override 3x3 color matrix (Camera->sRGB) as 9 comma-separated floats")
+    p.add_argument("--sensor-matrix", type=str, default=None,
+                   help="override 3x3 sensor->intermediate matrix as 9 comma-separated floats")
+    p.add_argument("--noise-store", type=Path,
+                   default=Path(__file__).resolve().parent / "presets" / "_phone_base.json",
+                   help="JSON with adaptive_noise_model from phone backup")
+    p.add_argument("--craw-unpack", type=Path, default=None, help="path to craw_unpack binary")
     p.add_argument("--pref", action="append", default=[], metavar="KEY=VALUE",
                    help="override a post_replay tunable preference (repeatable)")
     p.add_argument("--gainmap", action="store_true", help="also render the HDR gain map")
@@ -149,6 +156,151 @@ def find_flownet_models(esd_bin):
         if param.is_file() and weights.is_file():
             return param.resolve(), weights.resolve()
     fail(f"FlowNet models (flownet_flat.ncnn.param/.bin) not found in {esd_bin.parent}")
+
+
+def find_craw_unpack(args, esd_bin):
+    cand = resolve_binary((args.craw_unpack or esd_bin.parent / "craw_unpack").resolve())
+    if not cand.is_file():
+        fail(f"craw_unpack binary not found: {cand}")
+    return cand
+
+
+def is_craw_file(path):
+    if not path.is_file():
+        return False
+    if path.suffix.lower() == ".craw":
+        return True
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(4) == b"CRAW"
+    except OSError:
+        return False
+
+
+def unpack_craw(craw_path, workdir, craw_bin):
+    stage_file(craw_path, workdir / "input.craw")
+    unpack_dir = workdir / "craw_unpacked"
+    run([craw_bin, "input.craw", unpack_dir.name], cwd=workdir)
+
+    meta = json.loads((unpack_dir / "meta.json").read_text(encoding="utf-8"))
+    s = meta.get("sensor") or {}
+    w, h = int(s["width"]), int(s["height"])
+    cfa = {"RGGB": 0, "GRBG": 1, "GBRG": 2, "BGGR": 3}.get(str(s.get("cfa", "")).upper())
+    white = float(s.get("white_level", 65535.0))
+    black = as_black_levels(s.get("black_level", [0.0] * 4))
+
+    neutral = None
+    if isinstance(s.get("white_point"), list) and len(s["white_point"]) >= 3:
+        wp = [float(x) for x in s["white_point"][:3]]
+        neutral = np.array([wp[0] / wp[1], 1.0, wp[2] / wp[1]], dtype=np.float64) if wp[1] > 0 else np.array(wp, dtype=np.float64)
+
+    sensor_matrix_csv = None
+    if isinstance(s.get("sensor_to_intermediate"), list) and len(s["sensor_to_intermediate"]) == 9:
+        sensor_matrix_csv = ",".join(f"{float(x):.6f}" for x in s["sensor_to_intermediate"])
+    matrix_csv = None
+    if isinstance(s.get("intermediate_to_srgb"), list) and len(s["intermediate_to_srgb"]) == 9:
+        matrix_csv = ",".join(f"{float(x):.6f}" for x in s["intermediate_to_srgb"])
+
+    gainmap_dims = None
+    if isinstance(s.get("gain_map"), list) and s.get("gain_map_width") and s.get("gain_map_height"):
+        mw, mh = int(s["gain_map_width"]), int(s["gain_map_height"])
+        if len(s["gain_map"]) == 4 * mw * mh:
+            grid = np.array(s["gain_map"], dtype=np.float32).reshape(mh, mw, 4)
+            (workdir / "gainmap.bin").write_bytes(
+                struct.pack("<ii", mw, mh) + np.ascontiguousarray(grid, dtype="<f2").tobytes()
+            )
+            gainmap_dims = (mw, mh)
+
+    noise = None
+    raw_np = s.get("photon_noise_profile")
+    if not (isinstance(raw_np, list) and len(raw_np) == 6):
+        cand_np = s.get("noise_profile")
+        if isinstance(cand_np, list) and len(cand_np) == 6 and not isinstance(cand_np[0], list):
+            raw_np = cand_np
+    if isinstance(raw_np, list) and len(raw_np) == 6:
+        pairs = [float(x) for x in raw_np]
+        noise = (sum(pairs[0::2]) / 3.0, sum(pairs[1::2]) / 3.0)
+
+    cam_obj = meta.get("camera") or {}
+    lens_obj = meta.get("lens") or {}
+    camera_id = cam_obj.get("camera_id")
+    make = str(cam_obj.get("make") or "")
+    model = str(cam_obj.get("model") or "")
+    focal_mm = None
+    for fk in ("focal_length", "focal_lengths"):
+        fv = lens_obj.get(fk)
+        if isinstance(fv, list) and fv:
+            fv = fv[0]
+        if fv is not None:
+            try:
+                focal_mm = float(fv)
+                break
+            except (ValueError, TypeError):
+                pass
+    video_rot = (meta.get("video") or {}).get("rotation")
+
+    frames_info = []
+    for idx, line in enumerate((unpack_dir / "index.txt").read_text(encoding="utf-8").splitlines()):
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        raw_name, meta_name = parts[0], parts[1]
+        fmeta = json.loads((unpack_dir / meta_name).read_text(encoding="utf-8"))
+        merge_idx = int(fmeta.get("photon_merge_index", -1))
+        if focal_mm is None and fmeta.get("focal_length") is not None:
+            try:
+                focal_mm = float(fmeta["focal_length"])
+            except (ValueError, TypeError):
+                pass
+        shutil.move(str(unpack_dir / raw_name), str(workdir / raw_name))
+        frames_info.append({
+            "plane_name": raw_name,
+            "iso": int(fmeta.get("iso", 100)),
+            "layer": float(fmeta.get("layer_mpy", 1.0)),
+            "merge_idx": merge_idx if merge_idx >= 0 else idx,
+        })
+
+    frames_info.sort(key=lambda x: x["merge_idx"])
+    return {
+        "w": w, "h": h, "cfa": cfa, "white": white, "black": black,
+        "noise": noise, "neutral": neutral,
+        "sensor_matrix_csv": sensor_matrix_csv, "matrix_csv": matrix_csv,
+        "gainmap_dims": gainmap_dims, "video_rot": video_rot,
+        "camera_id": camera_id, "make": make, "model": model, "focal_mm": focal_mm,
+        "frames": frames_info,
+    }
+
+
+def write_dng_from_craw(output, pixels_u16, cfa_code, neutral, camera_info, description):
+    from fractions import Fraction
+    cfa_bytes = {0: bytes([0, 1, 1, 2]), 1: bytes([1, 0, 2, 1]),
+                 2: bytes([1, 2, 0, 1]), 3: bytes([2, 1, 1, 0])}[cfa_code]
+    extras = [
+        (254, 4, 1, 0, False),
+        (33421, 3, 2, (2, 2), False),
+        (33422, 1, 4, cfa_bytes, False),
+        (34855, 3, 1, int(camera_info.get("iso") or 100), False),
+        (50706, 1, 4, b"\x01\x04\x00\x00", False),
+        (50707, 1, 4, b"\x01\x03\x00\x00", False),
+        (50714, 4, 4, (0, 0, 0, 0), False),
+        (50717, 4, 1, 65535, False),
+    ]
+    if camera_info.get("make"):
+        m = str(camera_info["make"])
+        extras.append((271, 2, len(m) + 1, m, False))
+    if camera_info.get("model"):
+        m = str(camera_info["model"])
+        extras.append((272, 2, len(m) + 1, m, False))
+    if neutral is not None:
+        rats = tuple((Fraction(float(v)).limit_denominator(100000).numerator,
+                      Fraction(float(v)).limit_denominator(100000).denominator) for v in neutral[:3])
+        extras.append((50728, 5, 3, rats, False))
+    extras.sort(key=lambda x: x[0])
+    tifffile.imwrite(
+        output, pixels_u16, photometric=32803, metadata=None,
+        software="photon-replay-kit", description=description,
+        compression=None, rowsperstrip=pixels_u16.shape[0], extratags=extras,
+    )
 
 
 def unpack_burst(burst, workdir):
@@ -429,8 +581,14 @@ def read_frame(path, occurrence):
         iso = read_int_tag(page, 34855, 100)
 
         profiles = tag_values(page, 51041)
-        description = tag_values(page, 270)
-        description = description[0] if description else ""
+        desc_vals = tag_values(page, 270)
+        description = "\n".join(str(v) for v in desc_vals if v)
+        make_t = tag_values(page, 271)
+        model_t = tag_values(page, 272)
+        focal_t = tag_values(page, 37386)
+        make = str(make_t[0]).strip() if make_t else ""
+        model = str(model_t[0]).strip() if model_t else ""
+        focal_mm = parse_rationals(focal_t[0])[0] if focal_t else None
 
     if profiles:
         if len(profiles) > 1:
@@ -457,8 +615,13 @@ def read_frame(path, occurrence):
         noise = None
 
     layer = re.search(r"layerMpy=([\d.]+)", description)
-    return dict(path=path, raw=raw, black=black, white=white, cfa=cfa_code, iso=iso,
-                noise=noise, layer=float(layer.group(1)) if layer else 1.0)
+    cam_m = re.search(r"CameraID\s*=\s*([^\s]+)", description)
+    return dict(
+        path=path, raw=raw, black=black, white=white, cfa=cfa_code, iso=iso,
+        noise=noise, layer=float(layer.group(1)) if layer else 1.0,
+        camera_id=cam_m.group(1).strip() if cam_m else None,
+        make=make, model=model, focal_mm=focal_mm,
+    )
 
 
 def run(cmd, **kw):
@@ -599,7 +762,7 @@ def stage_file(src, dst):
 
 
 def run_esd4d(esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entries,
-              motion_arg, merge_strength, fixed_noise, esd_lines):
+              motion_arg, merge_strength, fixed_noise, esd_lines, noise_prior=None):
     motion_mode = motion_arg
     for line in esd_lines:
         m = re.match(r"^\s*alignerSelect\s*=\s*(halide|flownet|off)\s*$", line)
@@ -625,6 +788,8 @@ def run_esd4d(esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entri
         tun_path = workdir / "step_tunables.txt"
         tun_path.write_text("\n".join(esd_lines) + "\n", encoding="utf-8", newline="\n")
         merge_cmd += ["--tunables", tun_path.name]
+    if noise_prior and not fixed_noise:
+        merge_cmd += ["--noise-prior", f"{noise_prior['s']:.9g}", f"{noise_prior['o']:.9g}"]
     if fixed_noise:
         merge_cmd += ["--fixed-noise"]
 
@@ -636,7 +801,7 @@ def run_esd4d(esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entri
 
 def run_post(post, workdir, cache, w, h, cfa, frames_count, base_s, base_o, denoise_strength,
              white_csv, matrix_csv, tone, rotation, sharpness, saturation, contrast, shadows,
-             post_prefs, mode="sdr", out_name="out.rgba8"):
+             post_prefs, mode="sdr", out_name="out.rgba8", sensor_matrix_csv=None):
     denoise_mult = 2.0 ** (denoise_strength or 0.0)
     post_s = (base_s / frames_count) * denoise_mult
     post_o = (base_o / frames_count) * denoise_mult
@@ -649,6 +814,8 @@ def run_post(post, workdir, cache, w, h, cfa, frames_count, base_s, base_o, deno
         post_cmd += ["--gainmap-file", "gainmap.bin"]
     if white_csv:
         post_cmd += ["--white", white_csv]
+    if sensor_matrix_csv:
+        post_cmd += ["--sensor-matrix", sensor_matrix_csv]
     if matrix_csv:
         post_cmd += ["--matrix", matrix_csv]
     if tone:
@@ -670,37 +837,21 @@ def main():
     args = parse_args()
     esd, post = find_binaries(args)
     args.out.mkdir(parents=True, exist_ok=True)
-    stem = args.burst.name.rsplit(".zip", 1)[0] if args.burst.is_file() else args.burst.name
+
+    burst_input = args.burst
+    if burst_input.is_dir():
+        craws = sorted(burst_input.glob("*.craw"), key=lambda p: p.stat().st_mtime, reverse=True)
+        dngs = sorted(burst_input.glob("*_f[0-9][0-9].dng"))
+        zips = sorted(burst_input.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not dngs and not zips and craws:
+            burst_input = craws[0]
+
+    stem = re.sub(r"\.(zip|craw)$", "", burst_input.name, flags=re.I) if burst_input.is_file() else burst_input.name
     workdir = args.out / f"{stem}_work"
     if workdir.exists():
         shutil.rmtree(workdir)
     workdir.mkdir()
     cache = workdir / "pipeline-cache"
-
-    frames = [read_frame(p, args.noise_profile_occurrence) for p in unpack_burst(args.burst, workdir)]
-    ref = frames[0]
-    h, w = ref["raw"].shape
-    for f in frames:
-        if f["raw"].shape != (h, w):
-            fail(f"{f['path'].name}: frame size differs from reference")
-
-    cfa = args.cfa if args.cfa is not None else ref["cfa"]
-    if cfa is None:
-        fail("CFAPattern tag missing; pass --cfa 0..3 (0=RGGB 1=GRBG 2=GBRG 3=BGGR)")
-    noise_s, noise_o = args.noise if args.noise else ref["noise"] or (0.0, 0.0)
-    fixed_noise = bool(args.fixed_noise or args.noise)
-
-    print(f"burst   : {len(frames)} frames, {w}x{h}, CFA {CFA_NAMES[cfa]} ({cfa}), "
-          f"white {ref['white']:.0f}, black {min(ref['black']):.1f}..{max(ref['black']):.1f}", flush=True)
-    print(f"noise   : S={noise_s:.6g} O={noise_o:.6g} (single-frame, raw DN; "
-          f"{'overridden' if args.noise else 'from EXIF NoiseProfile'})", flush=True)
-
-    # Write raw planes once so sweeps never re-unpack DNGs
-    frame_entries = []
-    for f in frames:
-        plane = workdir / f["path"].name.replace(".dng", ".u16")
-        plane.write_bytes(np.ascontiguousarray(f["raw"], dtype="<u2").tobytes())
-        frame_entries.append(f'"{plane.name}" u16 {f["layer"]:.6g} {f["iso"]}')
 
     esd_base_lines = []
     if args.tunables:
@@ -711,18 +862,94 @@ def main():
             if s and not s.startswith("#"):
                 esd_base_lines.append(s)
 
-    # Color calibration and GainMap extraction (once per burst)
-    with tifffile.TiffFile(ref["path"]) as tf:
-        page = tf.pages[0]
-        neutral = parse_neutral(page)
+    ref_dng_path = None
+    if is_craw_file(burst_input):
+        source_type = "CRAW"
+        craw_bin = find_craw_unpack(args, esd)
+        cinfo = unpack_craw(burst_input, workdir, craw_bin)
+        w, h = cinfo["w"], cinfo["h"]
+        cfa = args.cfa if args.cfa is not None else cinfo["cfa"]
+        if cfa is None:
+            fail("CFA missing in CRAW; pass --cfa 0..3")
+        ref = {"white": cinfo["white"], "black": cinfo["black"]}
+        noise_s, noise_o = args.noise if args.noise else cinfo["noise"] or (0.0, 0.0)
+        noise_source = "override" if args.noise else ("CRAW photon_noise_profile" if cinfo["noise"] else "none")
+        frame_entries = [f'"{fi["plane_name"]}" u16 {fi["layer"]:.6g} {fi["iso"]}' for fi in cinfo["frames"]]
+        frames_count = len(cinfo["frames"])
+        ref_iso = cinfo["frames"][0]["iso"]
+        neutral = cinfo["neutral"]
         white_csv = args.white or (f"{neutral[0]:.6f},1.000000,{neutral[2]:.6f}" if neutral is not None else None)
-        matrix_csv = args.matrix or compute_color_matrix(page, neutral)
-        gainmap_dims = extract_dng_gainmap(page, cfa, workdir / "gainmap.bin")
-    has_gainmap = gainmap_dims is not None
-    if gainmap_dims:
-        print(f"gainmap : {gainmap_dims[0]}x{gainmap_dims[1]} lens shading grid from DNG OpcodeList2", flush=True)
+        sensor_matrix_csv = args.sensor_matrix or cinfo["sensor_matrix_csv"]
+        matrix_csv = args.matrix or cinfo["matrix_csv"]
+        gainmap_dims = cinfo["gainmap_dims"]
+        effective_rot = args.rotation if args.rotation is not None else cinfo["video_rot"]
+        camera_id, make, model, focal_mm = cinfo["camera_id"], cinfo["make"], cinfo["model"], cinfo["focal_mm"]
+    else:
+        source_type = "ZIP"
+        frames = [read_frame(p, args.noise_profile_occurrence) for p in unpack_burst(burst_input, workdir)]
+        ref = frames[0]
+        ref_dng_path = ref["path"]
+        h, w = ref["raw"].shape
+        for f in frames:
+            if f["raw"].shape != (h, w):
+                fail(f"{f['path'].name}: frame size differs from reference")
+        cfa = args.cfa if args.cfa is not None else ref["cfa"]
+        if cfa is None:
+            fail("CFAPattern tag missing; pass --cfa 0..3 (0=RGGB 1=GRBG 2=GBRG 3=BGGR)")
+        noise_s, noise_o = args.noise if args.noise else ref["noise"] or (0.0, 0.0)
+        noise_source = "override" if args.noise else "EXIF NoiseProfile"
+        frame_entries = []
+        for f in frames:
+            plane = workdir / f["path"].name.replace(".dng", ".u16")
+            plane.write_bytes(np.ascontiguousarray(f["raw"], dtype="<u2").tobytes())
+            frame_entries.append(f'"{plane.name}" u16 {f["layer"]:.6g} {f["iso"]}')
+        frames_count = len(frames)
+        ref_iso = ref["iso"]
+        with tifffile.TiffFile(ref["path"]) as tf:
+            page = tf.pages[0]
+            neutral = parse_neutral(page)
+            white_csv = args.white or (f"{neutral[0]:.6f},1.000000,{neutral[2]:.6f}" if neutral is not None else None)
+            sensor_matrix_csv = args.sensor_matrix
+            matrix_csv = args.matrix or compute_color_matrix(page, neutral)
+            gainmap_dims = extract_dng_gainmap(page, cfa, workdir / "gainmap.bin")
+        effective_rot = args.rotation
+        camera_id, make, model, focal_mm = ref["camera_id"], ref["make"], ref["model"], ref["focal_mm"]
 
-    rot = args.rotation or 0
+    fixed_noise = bool(args.fixed_noise or args.noise)
+    noise_prior = None
+    if not fixed_noise and args.noise_store and args.noise_store.is_file():
+        noise_prior = lookup_noise_prior(args.noise_store, w, h, ref_iso, camera_id=camera_id)
+
+    has_gainmap = gainmap_dims is not None
+    rot = effective_rot or 0
+    camera_info = {
+        "source": source_type,
+        "make": make,
+        "model": model,
+        "camera_id": camera_id,
+        "width": w,
+        "height": h,
+        "frames": frames_count,
+        "cfa": CFA_NAMES[cfa],
+        "iso": ref_iso,
+        "focal_mm": round(focal_mm, 2) if focal_mm else None,
+        "has_gainmap": has_gainmap,
+        "noise_source": "DynamicNoiseStore" if noise_prior else noise_source,
+        "noise_prior": noise_prior,
+    }
+
+    cam_title = " ".join(x for x in (make, model) if x) or "Unknown camera"
+    focal_txt = f" | {focal_mm:.2f}mm" if focal_mm else ""
+    print(f"camera  : {cam_title} | ID={camera_id or '?'} | {w}x{h} | ISO {ref_iso}{focal_txt} | {source_type}", flush=True)
+    print(f"burst   : {frames_count} frames, {w}x{h}, CFA {CFA_NAMES[cfa]} ({cfa}), "
+          f"white {ref['white']:.0f}, black {min(ref['black']):.1f}..{max(ref['black']):.1f}", flush=True)
+    print(f"noise   : S={noise_s:.6g} O={noise_o:.6g} ({noise_source})", flush=True)
+    if noise_prior:
+        print(f"prior   : DynamicNoiseStore ID={noise_prior['physical_id']} "
+              f"({noise_prior['bin_samples']} bin / {noise_prior['total_samples']} total samples): "
+              f"S={noise_prior['s']:.6g} O={noise_prior['o']:.6g}", flush=True)
+    if gainmap_dims:
+        print(f"gainmap : {gainmap_dims[0]}x{gainmap_dims[1]} lens shading grid ({source_type})", flush=True)
 
     # --------------------------------------------------------- SWEEP MODE --
     if args.sweep_target:
@@ -747,7 +974,8 @@ def main():
         if not esd4d_affected:
             merge_ms, applied, noise_txt, motion_mode = run_esd4d(
                 esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entries,
-                args.motion, args.merge_strength, fixed_noise, esd_base_lines
+                args.motion, args.merge_strength, fixed_noise, esd_base_lines,
+                noise_prior=noise_prior,
             )
             print(f"esd4d   : merged once in {merge_ms:.0f} ms; {noise_txt}", flush=True)
             base_s = float(applied["S"]) if "S" in applied else noise_s
@@ -791,19 +1019,21 @@ def main():
             if esd4d_affected:
                 merge_ms, applied, noise_txt, motion_mode = run_esd4d(
                     esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entries,
-                    args.motion, step_merge_str, fixed_noise, step_esd_lines
+                    args.motion, step_merge_str, fixed_noise, step_esd_lines,
+                    noise_prior=noise_prior,
                 )
                 base_s = float(applied["S"]) if "S" in applied else noise_s
                 base_o = float(applied["O"]) if "O" in applied else noise_o
 
             post_ms, post_s, post_o, _ = run_post(
-                post, workdir, cache, w, h, cfa, len(frames), base_s, base_o, step_denoise_str,
-                white_csv, matrix_csv, step_tone, args.rotation, step_sharp, step_sat,
-                step_contrast, step_shadows, step_prefs, mode="sdr", out_name="out.rgba8"
+                post, workdir, cache, w, h, cfa, frames_count, base_s, base_o, step_denoise_str,
+                white_csv, matrix_csv, step_tone, effective_rot, step_sharp, step_sat,
+                step_contrast, step_shadows, step_prefs, mode="sdr", out_name="out.rgba8",
+                sensor_matrix_csv=sensor_matrix_csv,
             )
 
             exif_desc = build_exif_description(
-                len(frames), cfa, motion_mode, step_sharp, step_sat, step_contrast, step_shadows,
+                frames_count, cfa, motion_mode, step_sharp, step_sat, step_contrast, step_shadows,
                 step_denoise_str, step_merge_str, fixed_noise, has_gainmap,
                 base_s, base_o, post_s, post_o, merge_ms, post_ms,
                 step_esd_lines, step_tone, step_prefs
@@ -829,6 +1059,7 @@ def main():
                 "key": args.sweep_key,
                 "name": sweep_name,
                 "stem": stem,
+                "camera": camera_info,
                 "items": report_items,
             }, ensure_ascii=False, indent=2),
             encoding="utf-8",
@@ -841,7 +1072,8 @@ def main():
     # -------------------------------------------------------- NORMAL RUN --
     merge_ms, applied, noise_txt, motion_mode = run_esd4d(
         esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entries,
-        args.motion, args.merge_strength, fixed_noise, esd_base_lines
+        args.motion, args.merge_strength, fixed_noise, esd_base_lines,
+        noise_prior=noise_prior,
     )
     print(f"esd4d   : merged in {merge_ms:.0f} ms; applied noise {noise_txt}", flush=True)
 
@@ -855,14 +1087,15 @@ def main():
     base_o = float(applied["O"]) if "O" in applied else noise_o
 
     post_ms, post_s, post_o, post_out = run_post(
-        post, workdir, cache, w, h, cfa, len(frames), base_s, base_o, args.denoise_strength,
-        white_csv, matrix_csv, args.tone, args.rotation, args.sharpness, args.saturation,
-        args.contrast, args.shadows, args.pref, mode="sdr", out_name="out.rgba8"
+        post, workdir, cache, w, h, cfa, frames_count, base_s, base_o, args.denoise_strength,
+        white_csv, matrix_csv, args.tone, effective_rot, args.sharpness, args.saturation,
+        args.contrast, args.shadows, args.pref, mode="sdr", out_name="out.rgba8",
+        sensor_matrix_csv=sensor_matrix_csv,
     )
     print(f"post    : {post_out}", flush=True)
 
     exif_desc = build_exif_description(
-        len(frames), cfa, motion_mode, args.sharpness, args.saturation, args.contrast, args.shadows,
+        frames_count, cfa, motion_mode, args.sharpness, args.saturation, args.contrast, args.shadows,
         args.denoise_strength, args.merge_strength, fixed_noise, has_gainmap,
         base_s, base_o, post_s, post_o, merge_ms, post_ms,
         esd_base_lines, args.tone, args.pref
@@ -870,19 +1103,24 @@ def main():
 
     dng_path = args.out / f"{stem}_replay.dng"
     jpg_path = args.out / f"{stem}_replay.jpg"
-    write_dng(dng_path, np.rint(np.clip(m32, 0, 1) * 65535).astype("<u2").reshape(h, w),
-              ref["path"], exif_desc)
+    if ref_dng_path:
+        write_dng(dng_path, np.rint(np.clip(m32, 0, 1) * 65535).astype("<u2").reshape(h, w),
+                  ref_dng_path, exif_desc)
+    else:
+        write_dng_from_craw(dng_path, np.rint(np.clip(m32, 0, 1) * 65535).astype("<u2").reshape(h, w),
+                            cfa, neutral, camera_info, exif_desc)
     rgba_to_png((workdir / "out.rgba8").read_bytes(), w, h, jpg_path, rot, exif_desc)
 
     if args.gainmap:
         run_post(
-            post, workdir, cache, w, h, cfa, len(frames), base_s, base_o, args.denoise_strength,
-            white_csv, matrix_csv, args.tone, args.rotation, args.sharpness, args.saturation,
-            args.contrast, args.shadows, args.pref, mode="gainmap", out_name="gain.rgba8"
+            post, workdir, cache, w, h, cfa, frames_count, base_s, base_o, args.denoise_strength,
+            white_csv, matrix_csv, args.tone, effective_rot, args.sharpness, args.saturation,
+            args.contrast, args.shadows, args.pref, mode="gainmap", out_name="gain.rgba8",
+            sensor_matrix_csv=sensor_matrix_csv,
         )
         rgba_to_png((workdir / "gain.rgba8").read_bytes(), w, h, args.out / f"{stem}_gain.png", rot)
 
-    summary = dict(frames=len(frames), width=w, height=h, cfa=CFA_NAMES[cfa], motion=motion_mode,
+    summary = dict(frames=frames_count, width=w, height=h, cfa=CFA_NAMES[cfa], motion=motion_mode,
                    merge_ms=round(merge_ms), post_ms=round(post_ms),
                    noise=dict(source="override" if args.noise else "exif", s=noise_s, o=noise_o),
                    post_noise=dict(s=post_s, o=post_o),
@@ -895,6 +1133,7 @@ def main():
                    shadows=args.shadows,
                    has_gainmap=has_gainmap,
                    tone=args.tone,
+                   camera=camera_info,
                    tunables=str(args.tunables) if args.tunables else None,
                    exif_description=exif_desc)
     (args.out / f"{stem}_report.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")

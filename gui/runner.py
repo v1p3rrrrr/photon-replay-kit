@@ -1,4 +1,4 @@
-"""Burst scanning, CLI argument assembly, subprocess execution, and result reporting."""
+"""Burst scanning (.craw, .zip, DNG folders), CLI argument assembly, subprocess execution, and reports."""
 import json
 import os
 from pathlib import Path
@@ -128,7 +128,7 @@ def build_argv(form):
         ]
         sweep_rel = f"sweeps/{name}"
 
-    stem = burst_p.name.rsplit(".zip", 1)[0] if burst_p.is_file() else burst_p.name
+    stem = re.sub(r"\.(zip|craw)$", "", burst_p.name, flags=re.I) if burst_p.is_file() else burst_p.name
     return argv, out_dir, stem, sweep_rel
 
 
@@ -141,7 +141,17 @@ def result_files(out_dir, stem):
     return names
 
 
-def read_jpg_exif(out_dir, stem):
+def read_report_data(out_dir, stem):
+    report_path = Path(out_dir) / f"{stem}_report.json"
+    if report_path.is_file():
+        try:
+            return json.loads(report_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
+def read_jpg_exif(out_dir, stem, report_data=None):
     jpg_path = Path(out_dir) / f"{stem}_replay.jpg"
     if jpg_path.is_file():
         try:
@@ -152,13 +162,8 @@ def read_jpg_exif(out_dir, stem):
                     return str(desc)
         except Exception:
             pass
-    report_path = Path(out_dir) / f"{stem}_report.json"
-    if report_path.is_file():
-        try:
-            data = json.loads(report_path.read_text(encoding="utf-8"))
-            return data.get("exif_description") or ""
-        except Exception:
-            pass
+    if isinstance(report_data, dict):
+        return report_data.get("exif_description") or ""
     return ""
 
 
@@ -167,7 +172,7 @@ def scan_roots():
         ("папка burst", KIT / "burst"),
         ("папка кита", KIT),
         ("папка кита/bursts", KIT / "bursts"),
-        ("Downloads (WSL)", Path.home() / "Downloads"),
+        ("Downloads", Path.home() / "Downloads"),
     ]
     try:
         for user_dir in sorted(Path("/mnt/c/Users").glob("*")):
@@ -184,6 +189,28 @@ def find_bursts():
     for label, root in scan_roots():
         if not root.is_dir():
             continue
+
+        # 1. CRAW burst archives
+        try:
+            craws = sorted(root.glob("*.craw"), key=lambda p: p.stat().st_mtime, reverse=True)
+        except OSError:
+            craws = []
+        for p in craws[:30]:
+            if p in seen:
+                continue
+            try:
+                with open(p, "rb") as fh:
+                    if fh.read(4) != b"CRAW":
+                        continue
+                seen.add(p)
+                found.append({
+                    "path": str(p), "name": p.name, "frames": 0, "kind": "craw",
+                    "mb": round(p.stat().st_size / 1e6, 1), "where": label,
+                })
+            except OSError:
+                continue
+
+        # 2. ZIP burst archives
         try:
             zips = sorted(root.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
         except OSError:
@@ -197,11 +224,14 @@ def find_bursts():
                 if frames < 2:
                     continue
                 seen.add(p)
-                found.append({"path": str(p), "name": p.name, "frames": frames,
-                              "mb": round(p.stat().st_size / 1e6, 1), "where": label})
+                found.append({
+                    "path": str(p), "name": p.name, "frames": frames, "kind": "zip",
+                    "mb": round(p.stat().st_size / 1e6, 1), "where": label,
+                })
             except (OSError, zipfile.BadZipFile, KeyError):
                 continue
 
+        # 3. Unpacked DNG folders
         candidates = [root] + [d for d in root.iterdir() if d.is_dir() and not d.name.endswith("_work")]
         for folder in candidates:
             if folder in seen:
@@ -210,8 +240,10 @@ def find_bursts():
             if len(frames) >= 2:
                 seen.add(folder)
                 size_mb = sum(f.stat().st_size for f in frames) / 1e6
-                found.append({"path": str(folder), "name": folder.name, "frames": len(frames),
-                              "mb": round(size_mb, 1), "where": label})
+                found.append({
+                    "path": str(folder), "name": folder.name, "frames": len(frames), "kind": "dng",
+                    "mb": round(size_mb, 1), "where": label,
+                })
         if len(found) >= 40:
             return found
     return found
@@ -252,7 +284,7 @@ def start_run(form):
 def status_payload():
     started, finished = state.get("started"), state.get("finished")
     elapsed = int((finished or time.time()) - started) if started else 0
-    files, exif_text, sweep_data = [], "", None
+    files, exif_text, sweep_data, camera_info = [], "", None, None
 
     if state.get("code") == 0 and state.get("out"):
         sweep_rel = state.get("sweep_rel")
@@ -264,16 +296,19 @@ def status_payload():
                     for it in raw.get("items") or []:
                         it["rel_path"] = f"{sweep_rel}/{it['file']}"
                     raw["folder"] = str(Path(state["out"]) / sweep_rel)
+                    camera_info = raw.get("camera")
                     sweep_data = raw
                 except Exception:
                     pass
         else:
             files = result_files(state["out"], state["stem"])
-            exif_text = read_jpg_exif(state["out"], state["stem"])
+            report_data = read_report_data(state["out"], state["stem"])
+            camera_info = report_data.get("camera")
+            exif_text = read_jpg_exif(state["out"], state["stem"], report_data)
 
     return {
         "running": state["running"], "code": state["code"],
         "elapsed_s": elapsed, "log": "".join(state["log"]),
         "files": files, "exif": exif_text, "sweep": sweep_data,
-        "cmd": state["cmd"],
+        "camera": camera_info, "cmd": state["cmd"],
     }

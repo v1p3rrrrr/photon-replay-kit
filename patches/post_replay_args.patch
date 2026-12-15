@@ -9,15 +9,19 @@ index 0000000..1111111 100644
      std::int64_t exposureNs = 0;
      photon::esd4d::HotPixelStats hotPixels;
      for (int i = 3; i < argc; ++i) {
-@@ -70,6 +71,7 @@ int main(int argc, char** argv) try {
+@@ -70,6 +71,11 @@ int main(int argc, char** argv) try {
          else if (flag == "--hot-pixel-dir" && i + 1 < argc) options.hotPixelDirectory = argv[++i];
          else if (flag == "--exposure-ns" && i + 1 < argc) exposureNs = std::stoll(argv[++i]);
          else if (flag == "--merge-strength" && i + 1 < argc) options.mergeStrength = std::stof(argv[++i]);
 +        else if (flag == "--export-kernels" && i + 1 < argc) exportKernelsPath = argv[++i];
++        else if (flag == "--noise-prior" && i + 2 < argc) {
++            double ps = std::stod(argv[++i]), po = std::stod(argv[++i]);
++            options.calibration.prior = photon::esd4d::NoiseModel{ps, po};
++        }
          else throw std::runtime_error("Invalid option: " + flag);
      }
      if (fixedNoise) options.tunables.enableAdaptiveNoise = false;
-@@ -127,7 +129,32 @@ int main(int argc, char** argv) try {
+@@ -127,7 +133,32 @@ int main(int argc, char** argv) try {
      out.open(argv[2], std::ios::binary);
      out.write(reinterpret_cast<const char*>(result.normalizedBayer.data()),
                result.normalizedBayer.size() * 2);
@@ -60,7 +64,7 @@ index 0f9c78b..9b41e12 100644
              "curve|new|off] [--rotation degrees] [--matrix csv] [--pipeline-cache dir]\n"
 -            "post_replay amaze|mono|quad|legacy WIDTH HEIGHT TILE calibrated.f32 out.rgba16f [noiseS noiseO] [--pipeline-cache dir]");
 +            "post_replay amaze|mono|quad|legacy WIDTH HEIGHT TILE calibrated.f32 out.rgba16f [noiseS noiseO] [--pipeline-cache dir]\n"
-+            "sdr/gainmap also accept: [--cfa 0..3] [--white r,g,b] [--sharpness f] [--saturation f] [--contrast f] [--shadows f] [--kernels file] [--gainmap-file file] [--pref key=value]");
++            "sdr/gainmap also accept: [--cfa 0..3] [--white r,g,b] [--sharpness f] [--saturation f] [--contrast f] [--shadows f] [--kernels file] [--gainmap-file file] [--sensor-matrix csv] [--pref key=value]");
      const std::string mode = argv[1];
      Size size{std::stoi(argv[2]), std::stoi(argv[3])};
      if (size.x <= 0 || size.y <= 0)
@@ -74,7 +78,7 @@ index 0f9c78b..9b41e12 100644
      while (arg < argc) {
          std::string option = argv[arg++];
          if (arg == argc)
-@@ -56,7 +60,67 @@ int main(int argc, char** argv) try {
+@@ -56,7 +60,77 @@ int main(int argc, char** argv) try {
              preferences["pref_tunable_postpipeline_tonepipeline"] = value;
          else if (option == "--pipeline-cache")
              pipelineCache = value;
@@ -139,11 +143,21 @@ index 0f9c78b..9b41e12 100644
 +            settings.bayer.gainMap.resize(std::size_t(gw) * gh * 2);
 +            gin.read(reinterpret_cast<char*>(settings.bayer.gainMap.data()), settings.bayer.gainMap.size() * sizeof(std::uint32_t));
 +            if (!gin) throw std::runtime_error("Failed to read gainmap file");
++        } else if (option == "--sensor-matrix") {
++            std::istringstream input(value);
++            for (auto& element : settings.tone.sensorToIntermediate) {
++                std::string field;
++                if (!std::getline(input, field, ','))
++                    throw std::invalid_argument("Expected nine sensor-matrix coefficients");
++                element = std::stof(field);
++            }
++            if (input.peek() != EOF)
++                throw std::invalid_argument("Extra sensor-matrix coefficients");
 +        } else if (option == "--rotation")
              settings.display.rotationDegrees = std::stoi(value);
          else if (option == "--matrix") {
              std::istringstream input(value);
-@@ -75,8 +139,10 @@ int main(int argc, char** argv) try {
+@@ -75,8 +149,10 @@ int main(int argc, char** argv) try {
      std::vector<uint32_t> pixels;
      if (mode == "sdr" || mode == "gainmap") {
          // Deterministic camera parameters shared with PostPipelineReplayTest.

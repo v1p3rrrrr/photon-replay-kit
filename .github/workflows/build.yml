@@ -73,6 +73,13 @@ jobs:
             -DESD4D_FLOWNET=ON
           cmake --build build/esd4d --target esd4d_burst post_replay --parallel "$(nproc)"
 
+          cmake -S tools/craw_unpack -B build/craw_unpack -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DPHOTON_CPP="$GITHUB_WORKSPACE/PhotonCamera/app/src/main/cpp"
+          cmake --build build/craw_unpack --target craw_unpack --parallel "$(nproc)"
+          cp build/craw_unpack/craw_unpack build/esd4d/
+
           cp PhotonCamera/app/src/main/assets/models/flownet_flat.ncnn.* build/esd4d/
           cp -L build/esd4d/postpipeline/histogram/libphoton_histogram.so* build/esd4d/
           cp -L build/esd4d/postpipeline/histogram/libphoton_histogram.so* build/esd4d/postpipeline/
@@ -103,6 +110,7 @@ jobs:
           name: photon-replay-binaries-linux-x64
           path: |
             build/esd4d/esd4d_burst
+            build/esd4d/craw_unpack
             build/esd4d/libphoton_histogram.so*
             build/esd4d/flownet_flat.ncnn.param
             build/esd4d/flownet_flat.ncnn.bin
@@ -235,6 +243,17 @@ jobs:
             -DESD4D_FLOWNET=ON
           cmake --build D:/b --target esd4d_burst post_replay --parallel "$(nproc)"
 
+          PHOTON_CPP_DIR=$(cygpath -m "$(pwd)")/PhotonCamera/app/src/main/cpp
+          MSYS_NO_PATHCONV=1 cmake -S tools/craw_unpack -B D:/b_craw -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl \
+            -DCMAKE_PROJECT_INCLUDE="D:/b/msvc_builtins.cmake" \
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL \
+            -DPHOTON_CPP="$PHOTON_CPP_DIR"
+          cmake --build D:/b_craw --target craw_unpack --parallel "$(nproc)"
+          cp D:/b_craw/craw_unpack.exe D:/b/
+          test -f D:/b/craw_unpack.exe
+
           cp PhotonCamera/app/src/main/assets/models/flownet_flat.ncnn.* D:/b/
           cp D:/b/postpipeline/histogram/photon_histogram.dll D:/b/
           cp D:/b/postpipeline/histogram/photon_histogram.dll D:/b/postpipeline/
@@ -266,6 +285,7 @@ jobs:
         run: |
           mkdir -p artifacts/postpipeline
           cp D:/b/esd4d_burst.exe artifacts/
+          cp D:/b/craw_unpack.exe artifacts/
           cp D:/b/photon_histogram.dll artifacts/
           cp D:/b/flownet_flat.ncnn.* artifacts/
           cp D:/b/postpipeline/post_replay.exe artifacts/postpipeline/
@@ -369,7 +389,7 @@ jobs:
               Path("dist/photon-replay-kit-linux-x64.zip"),
               "tmp_linux",
               ["start_gui.sh", "setup_quick.sh"],
-              {"esd4d_burst", "post_replay", "start_gui.sh", "setup_quick.sh"},
+              {"esd4d_burst", "post_replay", "craw_unpack", "start_gui.sh", "setup_quick.sh"},
           )
           EOF
 

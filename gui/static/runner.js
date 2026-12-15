@@ -103,6 +103,7 @@ async function poll() {
   if (s.code === 0) {
     st.className = 'ok';
     st.textContent = `Готово за ${s.elapsed_s} с`;
+    showCameraInfo(s.camera);
     if (s.sweep) showSweepResults(s.sweep);
     else showResults(s.files, s.exif);
   } else {
@@ -110,6 +111,35 @@ async function poll() {
     st.textContent = `Ошибка (код ${s.code})`;
   }
   setButtonsBusy(false);
+}
+
+function showCameraInfo(cam) {
+  const el = document.getElementById('camera_info');
+  if (!el) return;
+  if (!cam) {
+    el.style.display = 'none';
+    return;
+  }
+  const model = [cam.make, cam.model].filter(Boolean).join(' ') || 'Камера';
+  const parts = [
+    `📷 <b>${esc(model)}</b>`,
+    cam.camera_id != null ? `ID ${esc(cam.camera_id)}` : null,
+    `${cam.width}×${cam.height} (${esc(cam.cfa || '?')})`,
+    cam.frames ? `${cam.frames} к.` : null,
+    cam.iso ? `ISO ${cam.iso}` : null,
+    cam.focal_mm ? `${cam.focal_mm} мм` : null,
+    cam.source ? esc(cam.source) : null,
+    cam.has_gainmap ? 'GainMap ✔' : null,
+  ].filter(Boolean);
+
+  let noiseBadge = '';
+  if (cam.noise_prior) {
+    noiseBadge = `<span class="cam-pill ok">NoiseStore ID=${esc(cam.noise_prior.physical_id)} (${cam.noise_prior.bin_samples} семпл.)</span>`;
+  } else if (cam.noise_source) {
+    noiseBadge = `<span class="cam-pill">Шум: ${esc(cam.noise_source)}</span>`;
+  }
+  el.innerHTML = `<div class="cam-line">${parts.join(' · ')} ${noiseBadge}</div>`;
+  el.style.display = 'block';
 }
 
 function showExif(exifText) {

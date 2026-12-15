@@ -17,7 +17,12 @@ function renderTabs() {
 
 function renderIOTab(box) {
   const burstOptions = BURSTS.length
-    ? BURSTS.map(b => `<option value="${esc(b.path)}" ${BASE.burst_pick === b.path ? 'selected' : ''}>${esc(b.name)} — ${b.frames} ${plural(b.frames,'кадр','кадра','кадров')}, ${b.mb} МБ (${esc(b.where)})</option>`).join('')
+    ? BURSTS.map(b => {
+        const meta = b.kind === 'craw'
+          ? `CRAW, ${b.mb} МБ`
+          : `${b.frames} ${plural(b.frames,'кадр','кадра','кадров')}, ${b.mb} МБ`;
+        return `<option value="${esc(b.path)}" ${BASE.burst_pick === b.path ? 'selected' : ''}>${esc(b.name)} — ${meta} (${esc(b.where)})</option>`;
+      }).join('')
     : '<option value="">— архивы не найдены, укажите путь вручную ниже —</option>';
 
   const slidersHtml = getMainSliders().map(s => {
@@ -52,7 +57,7 @@ function renderIOTab(box) {
       <label class="ctrl-label">Найденные бёрсты</label>
       <div style="margin-top:6px"><select id="base_burst_pick" onchange="BASE.burst_pick=this.value;saveState()">${burstOptions}</select></div>
       <label class="ctrl-label" style="display:block;margin-top:10px">…или путь вручную (пусто = папка burst/)</label>
-      <div style="margin-top:5px"><input type="text" id="base_burst" value="${esc(BASE.burst)}" placeholder="burst/ или путь к .zip" oninput="BASE.burst=this.value;saveState()"></div>
+      <div style="margin-top:5px"><input type="text" id="base_burst" value="${esc(BASE.burst)}" placeholder="burst/ или путь к .craw / .zip" oninput="BASE.burst=this.value;saveState()"></div>
       <label class="ctrl-label" style="display:block;margin-top:10px">Папка результатов (-o)</label>
       <div style="margin-top:5px"><input type="text" id="base_out" value="${esc(BASE.out)}" oninput="BASE.out=this.value;saveState()"></div>
     </div>
