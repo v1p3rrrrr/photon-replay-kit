@@ -1,4 +1,4 @@
-const STORAGE_KEY = 'photon_replay_studio_v3';
+const STORAGE_KEY = 'photon_replay_studio_v6';
 const BASE_PRESET_KEYS = [
   'motion', 'merge_strength', 'denoise_strength',
   'sharpness', 'saturation', 'contrast', 'shadows',
@@ -10,6 +10,7 @@ let SCHEMA = { sha: '', source: '', fields: [], main_sliders: [], warnings: [] }
 let BURSTS = [];
 let PRESETS = [];
 let VALUES = {};
+let FAVORITES = [];
 let BASE = {
   burst_pick: '', burst: '', out: 'out', motion: 'halide',
   merge_strength: 0, denoise_strength: 0,
@@ -19,50 +20,114 @@ let BASE = {
   keep_intermediate: false, tunables: '', build: '',
   exp_sec_tunable: true, exp_sec_settings: true, exp_sec_per_lens: false, exp_sec_noise: false
 };
+let UI = {
+  lang: 'ru',
+  viewMode: 'single',
+  inspTab: 'exif',
+  inspHeight: 220,
+  inspCollapsed: false,
+  expandedViewer: false,
+  dockCollapsed: false,
+};
 let SWEEP = { target: null, key: null, pct: 100, count: 5 };
-let activeTab = '__io__';
-let onlyModified = false;
+let HISTORY = [];
+let LAST_RUN = {
+  out_dir: '', stem: '', burst_path: '', ref_jpg_name: '',
+  files: [], exif: '', camera: null, sweep: null
+};
+let COMPARE = {
+  slots: [],
+  mode: 'grid',
+  wipePos: 0.5,
+  wipeA: 0,
+  wipeB: 1,
+};
+
+// Active left-nav page: '__STAND__' | '__FAV__' | '__MOD__' | 'cat:<CategoryName>'
+let activeNav = '__STAND__';
+let stageFilter = 'all';
 let busy = false;
 let saveTimer = null;
 
-const TAB_GROUPS = [
-  { id: '__io__',       label: '📁 Бёрст и I/O',     cats: [] },
-  { id: 'align_merge',  label: '⚡ Слияние (ESD4D)', cats: ['Alignment', 'Merge'] },
-  { id: 'color_tone',   label: '🎨 Цвет и Тон',      cats: ['Color & Tone', 'Auto Exposure', 'LLF'] },
-  { id: 'denoise',      label: '✨ Шумодав',         cats: ['Denoise', 'Demosaic', 'Bayer2Float', 'ABLC'] },
-  { id: 'detail',       label: '🔍 Детали и Кроп',   cats: ['Capture Deconvolution', 'Unsharp mask', 'Sharpening', 'Upscale'] },
-];
-
 function esc(s) {
-  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-function plural(n, one, few, many) {
-  const m10 = n % 10, m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return one;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
-  return many;
+function showToast(msg, level = 'info') {
+  const box = document.getElementById('toast_box');
+  if (!box) return;
+  const cls = level === 'success' ? 'alert-success'
+            : level === 'error' ? 'alert-error'
+            : level === 'warning' ? 'alert-warning' : 'alert-info';
+  const el = document.createElement('div');
+  el.className = `alert ${cls} py-2 px-3.5 text-sm shadow-lg pointer-events-auto`;
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(() => { el.remove(); }, 2600);
+}
+
+async function copyToClipboard(text, okMsg) {
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(okMsg || t('toast.copied_out'), 'success');
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    showToast(okMsg || t('toast.copied_out'), 'success');
+  }
+}
+
+async function openFolderPath(path) {
+  if (!path) return;
+  try {
+    const r = await fetch('/api/open-folder', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path })
+    });
+    const j = await r.json();
+    if (!j.ok) showToast(j.error || 'Error', 'error');
+  } catch (e) {
+    showToast(String(e), 'error');
+  }
 }
 
 function flashSaved() {
   const el = document.getElementById('save_ind');
-  el.classList.add('show');
+  if (!el) return;
+  el.classList.remove('opacity-0');
+  el.classList.add('opacity-100');
   clearTimeout(el._t);
-  el._t = setTimeout(() => el.classList.remove('show'), 1400);
+  el._t = setTimeout(() => {
+    el.classList.remove('opacity-100');
+    el.classList.add('opacity-0');
+  }, 1300);
 }
 
 function saveState() {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ VALUES, BASE, activeTab })); } catch(e) {}
+  const payload = { VALUES, BASE, activeTab: activeNav, FAVORITES, UI };
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(payload)); } catch (e) {}
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
     try {
       await fetch('/api/state', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ VALUES, BASE, activeTab })
+        body: JSON.stringify(payload)
       });
       flashSaved();
-    } catch(e) {}
+    } catch (e) {}
   }, 250);
+}
+
+function normalizeNavFromDisk(savedTab) {
+  if (!savedTab || savedTab === '__ALL__' || savedTab === '__io__') return '__STAND__';
+  if (savedTab === '__STAND__' || savedTab === '__FAV__' || savedTab === '__MOD__') return savedTab;
+  if (savedTab.startsWith('cat:')) return savedTab;
+  return '__STAND__';
 }
 
 async function loadState() {
@@ -73,26 +138,174 @@ async function loadState() {
     if (disk && (disk.VALUES || disk.BASE)) {
       if (disk.VALUES) VALUES = disk.VALUES;
       if (disk.BASE) BASE = { ...BASE, ...disk.BASE };
-      if (disk.activeTab) activeTab = disk.activeTab;
+      activeNav = normalizeNavFromDisk(disk.activeTab);
+      if (Array.isArray(disk.FAVORITES)) FAVORITES = disk.FAVORITES;
+      if (disk.UI && typeof disk.UI === 'object') UI = { ...UI, ...disk.UI };
+      if (!['exif', 'log', 'cmd'].includes(UI.inspTab)) UI.inspTab = 'exif';
       loaded = true;
     }
-  } catch(e) {}
+  } catch (e) {}
   if (!loaded) {
     try {
       const s = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
       if (s.VALUES) VALUES = s.VALUES;
       if (s.BASE) BASE = { ...BASE, ...s.BASE };
-      if (s.activeTab) activeTab = s.activeTab;
-    } catch(e) {}
+      activeNav = normalizeNavFromDisk(s.activeTab);
+      if (Array.isArray(s.FAVORITES)) FAVORITES = s.FAVORITES;
+      if (s.UI && typeof s.UI === 'object') UI = { ...UI, ...s.UI };
+    } catch (e) {}
   }
-  for (const id of ['exp_sec_tunable', 'exp_sec_settings', 'exp_sec_per_lens', 'exp_sec_noise']) {
+  applyI18n();
+  syncAllStaticInputs();
+  applyUiLayoutState();
+}
+
+function syncAllStaticInputs() {
+  const mapChk = [
+    ['exp_sec_tunable', BASE.exp_sec_tunable],
+    ['exp_sec_settings', BASE.exp_sec_settings],
+    ['exp_sec_per_lens', BASE.exp_sec_per_lens],
+    ['exp_sec_noise', BASE.exp_sec_noise],
+  ];
+  for (const [id, v] of mapChk) {
     const el = document.getElementById(id);
-    if (el) el.checked = Boolean(BASE[id]);
+    if (el) el.checked = Boolean(v);
   }
+}
+
+function setViewMode(mode) {
+  UI.viewMode = mode;
+  for (const m of ['single', 'compare', 'sweep', 'history']) {
+    const el = document.getElementById('view_' + m);
+    const tab = document.getElementById('vtab_' + m);
+    if (el) el.classList.toggle('hidden', m !== mode);
+    if (tab) tab.classList.toggle('tab-active', m === mode);
+  }
+  if (mode === 'compare' && typeof onEnterCompareView === 'function') onEnterCompareView();
+  if (mode === 'single' && typeof singleZoomFit === 'function') setTimeout(() => singleZoomFit(false), 20);
+  saveState();
+}
+
+function updateExpandButtons() {
+  const expanded = document.body.classList.contains('viewer-expanded');
+  const expIcon = document.getElementById('expand_viewer_icon');
+  const expLbl = document.getElementById('expand_viewer_lbl');
+  const expBtn = document.getElementById('btn_expand_viewer');
+  if (expIcon) expIcon.innerHTML = icon(expanded ? 'minimize' : 'maximize');
+  if (expLbl) expLbl.textContent = t(expanded ? 'dock.collapse' : 'dock.expand');
+  if (expBtn) {
+    expBtn.classList.toggle('btn-primary', expanded);
+    expBtn.classList.toggle('btn-ghost', !expanded);
+  }
+
+  const dockHidden = document.body.classList.contains('dock-collapsed');
+  const dIcon = document.getElementById('dock_toggle_icon');
+  const dLbl = document.getElementById('dock_toggle_lbl');
+  if (dIcon) dIcon.innerHTML = icon(dockHidden ? 'panelRightOpen' : 'panelRightClose');
+  if (dLbl) dLbl.textContent = t(dockHidden ? 'top.dock_show' : 'top.dock_hide');
+}
+
+function toggleExpandedViewer(forceState = null) {
+  const next = forceState !== null ? Boolean(forceState) : !document.body.classList.contains('viewer-expanded');
+  if (next && document.body.classList.contains('dock-collapsed')) {
+    document.body.classList.remove('dock-collapsed');
+    UI.dockCollapsed = false;
+  }
+  document.body.classList.toggle('viewer-expanded', next);
+  UI.expandedViewer = next;
+  updateExpandButtons();
+  if (typeof onViewportResized === 'function') setTimeout(onViewportResized, 30);
+  saveState();
+}
+
+function toggleRightDock(forceState = null) {
+  const next = forceState !== null ? Boolean(forceState) : !document.body.classList.contains('dock-collapsed');
+  if (next && document.body.classList.contains('viewer-expanded')) {
+    document.body.classList.remove('viewer-expanded');
+    UI.expandedViewer = false;
+  }
+  document.body.classList.toggle('dock-collapsed', next);
+  UI.dockCollapsed = next;
+  updateExpandButtons();
+  if (typeof onViewportResized === 'function') setTimeout(onViewportResized, 30);
+  saveState();
+}
+
+function setInspectorTab(tab) {
+  UI.inspTab = tab;
+  for (const tKey of ['exif', 'log', 'cmd']) {
+    const pane = document.getElementById('insp_' + tKey);
+    const btn = document.getElementById('itab_' + tKey);
+    if (pane) pane.classList.toggle('hidden', tKey !== tab);
+    if (btn) btn.classList.toggle('tab-active', tKey === tab);
+  }
+  if (UI.inspCollapsed) toggleInspectorCollapse(false);
+  saveState();
+}
+
+function toggleInspectorCollapse(forceState = null) {
+  const next = forceState !== null ? Boolean(forceState) : !UI.inspCollapsed;
+  UI.inspCollapsed = next;
+  const panel = document.getElementById('inspector_panel');
+  const iconEl = document.getElementById('insp_collapse_icon');
+  if (panel) panel.classList.toggle('is-collapsed', next);
+  if (iconEl) iconEl.innerHTML = icon(next ? 'chevronUp' : 'chevronDown');
+  if (typeof onViewportResized === 'function') setTimeout(onViewportResized, 30);
+  saveState();
+}
+
+function applyUiLayoutState() {
+  setViewMode(UI.viewMode || 'single');
+  setInspectorTab(UI.inspTab || 'exif');
+  const panel = document.getElementById('inspector_panel');
+  if (panel && UI.inspHeight) {
+    panel.style.height = Math.max(100, Math.min(540, Number(UI.inspHeight))) + 'px';
+  }
+  if (UI.inspCollapsed) {
+    if (panel) panel.classList.add('is-collapsed');
+    const iconEl = document.getElementById('insp_collapse_icon');
+    if (iconEl) iconEl.innerHTML = icon('chevronUp');
+  }
+  if (UI.dockCollapsed) document.body.classList.add('dock-collapsed');
+  if (UI.expandedViewer) document.body.classList.add('viewer-expanded');
+  updateExpandButtons();
+}
+
+function initInspectorResizer() {
+  const resizer = document.getElementById('inspector_resizer');
+  const panel = document.getElementById('inspector_panel');
+  if (!resizer || !panel) return;
+  resizer.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    if (UI.inspCollapsed) toggleInspectorCollapse(false);
+    const startY = e.clientY;
+    const startH = panel.getBoundingClientRect().height;
+    const onMove = (mv) => {
+      const nextH = Math.max(100, Math.min(window.innerHeight * 0.62, startH + (startY - mv.clientY)));
+      panel.style.height = Math.round(nextH) + 'px';
+      UI.inspHeight = Math.round(nextH);
+      if (typeof onViewportResized === 'function') onViewportResized();
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      saveState();
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  });
 }
 
 function getMainSliders() {
   return (SCHEMA.main_sliders && SCHEMA.main_sliders.length) ? SCHEMA.main_sliders : [];
+}
+
+function getSliderDisplayTitle(s) {
+  if (getLang() === 'en') {
+    return s.title_en || t('slider.' + s.id);
+  }
+  const tr = t('slider.' + s.id);
+  return tr !== 'slider.' + s.id ? tr : (s.title_ru || s.title_en || s.id);
 }
 
 function isMainSliderModified(s) {
@@ -105,24 +318,36 @@ function getField(key) {
   return SCHEMA.fields.find(f => f.key === key);
 }
 
-function fieldTabId(cat) {
-  for (const g of TAB_GROUPS) {
-    if (g.cats.includes(cat)) return g.id;
+// Strictly dynamic categories directly from PhotonCamera schema fields
+function getSchemaCategories() {
+  let pool = SCHEMA.fields || [];
+  if (stageFilter !== 'all') {
+    pool = pool.filter(f => f.target === stageFilter);
   }
-  return 'other';
-}
-
-function modifiedInTab(tabId) {
-  if (tabId === '__io__') {
-    return getMainSliders().filter(isMainSliderModified).length;
+  const seen = new Map();
+  for (const f of pool) {
+    const cat = f.category || 'General';
+    if (!seen.has(cat)) {
+      seen.set(cat, { name: cat, total: 0, modCount: 0 });
+    }
+    const entry = seen.get(cat);
+    entry.total += 1;
+    if (f.key in VALUES) entry.modCount += 1;
   }
-  return SCHEMA.fields.filter(f => f.key in VALUES && fieldTabId(f.category) === tabId).length;
+  return Array.from(seen.values());
 }
 
 function updateModCount() {
-  const n = Object.keys(VALUES).length + getMainSliders().filter(isMainSliderModified).length;
-  document.getElementById('mod_count').textContent = n;
-  renderTabs();
+  if (typeof renderNavRail === 'function') renderNavRail();
+}
+
+function toggleFavorite(key) {
+  const idx = FAVORITES.indexOf(key);
+  if (idx >= 0) FAVORITES.splice(idx, 1);
+  else FAVORITES.push(key);
+  saveState();
+  updateModCount();
+  if (typeof renderMainCanvas === 'function') renderMainCanvas();
 }
 
 function setFieldVal(key, rawVal, field) {
@@ -144,15 +369,15 @@ function setFieldVal(key, rawVal, field) {
   saveState();
   updateModCount();
 
-  const card = document.querySelector(`.ctrl[data-key="${key}"]`);
-  if (card) {
-    card.classList.toggle('modified', key in VALUES);
-    const rng = card.querySelector('input[type=range]');
-    const num = card.querySelector('input[type=number]');
+  const row = document.querySelector(`.ctrl-row[data-key="${key}"]`);
+  if (row) {
+    row.classList.toggle('is-modified', key in VALUES);
+    const rng = row.querySelector('input[type=range]');
+    const num = row.querySelector('input[type=number]');
     if (rng && document.activeElement !== rng) rng.value = val;
     if (num && document.activeElement !== num) num.value = val;
   }
-  if (SWEEP.key === key) renderSweepPanel();
+  if (SWEEP.key === key && typeof renderSweepPanel === 'function') renderSweepPanel();
 }
 
 function setMainSliderVal(id, rawVal, commitRender = false) {
@@ -165,16 +390,16 @@ function setMainSliderVal(id, rawVal, commitRender = false) {
   BASE[id] = num;
   saveState();
   updateModCount();
-  const card = document.getElementById('ctrl_main_' + id);
-  if (card) {
-    card.classList.toggle('modified', isMainSliderModified(s));
-    const rng = card.querySelector('input[type=range]');
-    const box = card.querySelector('input[type=number]');
+  const row = document.getElementById('ctrl_main_' + id);
+  if (row) {
+    row.classList.toggle('is-modified', isMainSliderModified(s));
+    const rng = row.querySelector('input[type=range]');
+    const box = row.querySelector('input[type=number]');
     if (rng && document.activeElement !== rng) rng.value = num;
     if (box && document.activeElement !== box) box.value = num;
   }
-  if (SWEEP.key === id) renderSweepPanel();
-  if (commitRender) renderActiveTab();
+  if (SWEEP.key === id && typeof renderSweepPanel === 'function') renderSweepPanel();
+  if (commitRender && typeof renderMainCanvas === 'function') renderMainCanvas();
 }
 
 function onSliderInput(key, val) {
@@ -191,8 +416,8 @@ function resetField(key) {
   delete VALUES[key];
   saveState();
   updateModCount();
-  renderActiveTab();
-  if (SWEEP.key === key) renderSweepPanel();
+  if (typeof renderMainCanvas === 'function') renderMainCanvas();
+  if (SWEEP.key === key && typeof renderSweepPanel === 'function') renderSweepPanel();
 }
 
 function resetAllTunables() {
@@ -201,24 +426,60 @@ function resetAllTunables() {
     BASE[s.id] = s.default;
   }
   BASE.motion = 'halide';
+  BASE.cfa = '';
+  BASE.rotation = '';
   BASE.fixed_noise = false;
   BASE.noise_s = '';
   BASE.noise_o = '';
+  BASE.noise_profile_occurrence = '';
   saveState();
+  syncAllStaticInputs();
   updateModCount();
-  renderActiveTab();
-  renderSweepPanel();
+  if (typeof renderMainCanvas === 'function') renderMainCanvas();
+  if (typeof renderSweepPanel === 'function') renderSweepPanel();
+  showToast(t('toast.reset_done'), 'info');
 }
 
-function toggleOnlyModified() {
-  onlyModified = !onlyModified;
-  document.getElementById('btn_only_mod').classList.toggle('active', onlyModified);
-  renderActiveTab();
+function onSearchInput() {
+  const q = document.getElementById('search')?.value || '';
+  const clr = document.getElementById('search_clear');
+  if (clr) clr.classList.toggle('hidden', !q);
+  if (typeof renderMainCanvas === 'function') renderMainCanvas();
+}
+
+function clearSearch() {
+  const inp = document.getElementById('search');
+  if (inp) inp.value = '';
+  onSearchInput();
+}
+
+function setStageFilter(stage) {
+  stageFilter = stage;
+  for (const s of ['all', 'esd4d', 'post']) {
+    const btn = document.getElementById('st_' + s);
+    if (btn) {
+      btn.className = 'btn btn-sm join-item ' + (s === stage ? 'btn-primary' : 'btn-ghost border border-base-content/20');
+    }
+  }
+  updateModCount();
+  if (typeof renderMainCanvas === 'function') renderMainCanvas();
+}
+
+function updateSchemaBadgeText() {
+  const badge = document.getElementById('schema_badge');
+  if (!badge) return;
+  if (SCHEMA.fields && SCHEMA.fields.length) {
+    const shaLabel = SCHEMA.sha ? SCHEMA.sha.slice(0, 7) : 'cache';
+    badge.textContent = `Photon ${shaLabel} · ${SCHEMA.fields.length}`;
+    badge.title = `${getMainSliders().length} + ${SCHEMA.fields.length} (${SCHEMA.source})`;
+  } else {
+    badge.textContent = t('top.schema_none');
+  }
 }
 
 async function loadSchema(refresh = false) {
   const badge = document.getElementById('schema_badge');
-  badge.textContent = refresh ? 'Обновление из PhotonCamera…' : 'Загрузка схемы…';
+  if (badge) badge.textContent = t(refresh ? 'top.schema_updating' : 'top.schema_loading');
   try {
     const r = await fetch(refresh ? '/api/schema/refresh' : '/api/schema', { method: refresh ? 'POST' : 'GET' });
     SCHEMA = await r.json();
@@ -227,40 +488,177 @@ async function loadSchema(refresh = false) {
         BASE[s.id] = s.default;
       }
     }
-    if (SCHEMA.fields && SCHEMA.fields.length) {
-      const shaLabel = SCHEMA.sha ? SCHEMA.sha.slice(0, 7) : 'cache';
-      badge.textContent = `Photon ${shaLabel} · ${getMainSliders().length} осн. + ${SCHEMA.fields.length} tunable (${SCHEMA.source})`;
-    } else {
-      badge.textContent = `Схема не загружена (${SCHEMA.error || 'нет сети'})`;
-    }
-    const warnBox = document.getElementById('schema_warnings');
-    if (warnBox) {
-      const warns = (SCHEMA.warnings || []).concat(SCHEMA.warning ? [SCHEMA.warning] : []);
-      if (warns.length) {
-        warnBox.innerHTML = '<b>⚠ Требуется проверка совместимости с PhotonCamera:</b><ul>' +
-          warns.map(w => `<li>${esc(w)}</li>`).join('') + '</ul>';
-        warnBox.style.display = 'block';
-      } else {
-        warnBox.style.display = 'none';
-      }
+    updateSchemaBadgeText();
+
+    const warns = (SCHEMA.warnings || []).concat(SCHEMA.warning ? [SCHEMA.warning] : []);
+    const warnBtn = document.getElementById('btn_schema_warn');
+    const warnCnt = document.getElementById('warn_count');
+    const warnList = document.getElementById('schema_warnings_list');
+    if (warnBtn && warnCnt && warnList) {
+      warnBtn.classList.toggle('hidden', warns.length === 0);
+      warnCnt.textContent = String(warns.length);
+      warnList.innerHTML = warns.map(w => `<li>${esc(w)}</li>`).join('');
     }
   } catch (e) {
-    badge.textContent = 'Ошибка загрузки схемы';
+    if (badge) badge.textContent = t('top.schema_error');
   }
   updateModCount();
-  renderActiveTab();
-  renderSweepPanel();
+  if (typeof renderMainCanvas === 'function') renderMainCanvas();
+  if (typeof renderSweepPanel === 'function') renderSweepPanel();
 }
 
 function refreshSchema() {
   loadSchema(true);
 }
 
+function getActiveBurstPath() {
+  return (BASE.burst || BASE.burst_pick || '').trim();
+}
+
+function getActivePairedJpgInfo() {
+  if (BASE.burst && BASE.burst.trim()) {
+    const found = BURSTS.find(b => b.path === BASE.burst.trim());
+    if (found?.ref_jpg_name) return found.ref_jpg_name;
+    if (LAST_RUN.burst_path === BASE.burst.trim() && LAST_RUN.ref_jpg_name) return LAST_RUN.ref_jpg_name;
+    if (BASE._picked_ref_jpg_name && BASE._picked_path === BASE.burst.trim()) return BASE._picked_ref_jpg_name;
+  }
+  const picked = BURSTS.find(b => b.path === BASE.burst_pick);
+  return picked?.ref_jpg_name || null;
+}
+
+function refreshPairedJpgBadge() {
+  const pill = document.getElementById('paired_jpg_pill');
+  const txt = document.getElementById('paired_jpg_text');
+  if (!pill || !txt) return;
+  const jpgName = getActivePairedJpgInfo() || (LAST_RUN.burst_path === getActiveBurstPath() ? LAST_RUN.ref_jpg_name : null);
+  if (jpgName) {
+    txt.textContent = t('top.paired_jpg_found', { name: jpgName });
+    txt.className = 'text-sm text-success font-medium truncate max-w-[180px]';
+    pill.title = t('top.paired_jpg_found_tip', { name: jpgName });
+  } else {
+    txt.textContent = t('top.paired_jpg_none');
+    txt.className = 'text-sm text-base-content/70';
+    pill.title = t('top.paired_jpg_none_tip');
+  }
+}
+
+function renderBurstsDropdown() {
+  const sel = document.getElementById('top_burst_pick');
+  if (!sel) return;
+  const active = getActiveBurstPath();
+  const list = [...BURSTS];
+  if (BASE.burst && !list.some(b => b.path === BASE.burst)) {
+    const fileName = BASE.burst.split(/[/\\]/).pop() || BASE.burst;
+    list.unshift({
+      path: BASE.burst,
+      name: fileName,
+      kind: 'custom',
+      frames: 0,
+      mb: '',
+      where: '',
+      ref_jpg_name: BASE._picked_ref_jpg_name || null,
+    });
+  }
+  if (!list.length) {
+    sel.innerHTML = `<option value="">${esc(t('top.burst_pick_title'))}</option>`;
+    refreshPairedJpgBadge();
+    return;
+  }
+  sel.innerHTML = list.map(b => {
+    const meta = b.kind === 'custom'
+      ? b.path
+      : (b.kind === 'craw' ? `CRAW, ${b.mb} MB` : `${b.frames} f, ${b.mb} MB`);
+    const jpgTag = b.ref_jpg_name ? ' [+JPG]' : '';
+    const isSel = active === b.path || BASE.burst_pick === b.path;
+    return `<option value="${esc(b.path)}" ${isSel ? 'selected' : ''}>${esc(b.name)}${jpgTag} — ${esc(meta)}</option>`;
+  }).join('');
+  refreshPairedJpgBadge();
+}
+
+function onBurstPickChange(val) {
+  BASE.burst_pick = val;
+  BASE.burst = '';
+  saveState();
+  refreshPairedJpgBadge();
+}
+
 async function loadBursts() {
   try {
     BURSTS = await (await fetch('/api/bursts')).json();
-    if (BURSTS.length && (!BASE.burst_pick || !BURSTS.some(b => b.path === BASE.burst_pick))) {
+    if (BURSTS.length && !BASE.burst && (!BASE.burst_pick || !BURSTS.some(b => b.path === BASE.burst_pick))) {
       BASE.burst_pick = BURSTS[0].path;
     }
   } catch (e) {}
+  renderBurstsDropdown();
 }
+
+/* ---------- Native OS File / Folder Picker ---------- */
+
+async function pickBurstNative() {
+  try {
+    const r = await fetch('/api/pick-path', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'burst', initial: getActiveBurstPath() })
+    });
+    const j = await r.json();
+    if (!j.ok) {
+      showToast(j.error || 'Dialog error', 'error');
+      return;
+    }
+    if (j.cancelled || !j.path) return;
+    BASE.burst = j.path;
+    BASE.burst_pick = j.path;
+    BASE._picked_path = j.path;
+    BASE._picked_ref_jpg_name = j.ref_jpg_name || null;
+    saveState();
+    renderBurstsDropdown();
+  } catch (e) {
+    showToast(String(e), 'error');
+  }
+}
+
+async function pickDirNative(targetField) {
+  const initial = targetField === 'build' ? (BASE.build || '') : (BASE.out || '');
+  try {
+    const r = await fetch('/api/pick-path', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'dir', initial })
+    });
+    const j = await r.json();
+    if (!j.ok) {
+      showToast(j.error || 'Dialog error', 'error');
+      return;
+    }
+    if (j.cancelled || !j.path) return;
+    if (targetField === 'build') {
+      BASE.build = j.path;
+    } else {
+      BASE.out = j.path;
+    }
+    saveState();
+    if (typeof renderMainCanvas === 'function') renderMainCanvas();
+  } catch (e) {
+    showToast(String(e), 'error');
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  const tag = (e.target?.tagName || '').toLowerCase();
+  const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
+  if (e.key === 'Escape') {
+    if (document.body.classList.contains('viewer-expanded')) {
+      toggleExpandedViewer(false);
+    }
+    return;
+  }
+  if (typing) return;
+  if (e.key === '/' || (e.ctrlKey && e.key.toLowerCase() === 'k')) {
+    e.preventDefault();
+    if (document.body.classList.contains('viewer-expanded')) toggleExpandedViewer(false);
+    const s = document.getElementById('search');
+    if (s) { s.focus(); s.select(); }
+  } else if (e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+    toggleExpandedViewer();
+  }
+});

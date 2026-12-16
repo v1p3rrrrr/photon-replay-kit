@@ -1,30 +1,39 @@
 async function refreshPresetsList(selectName = '') {
   try {
     PRESETS = await (await fetch('/api/presets')).json();
-  } catch(e) { PRESETS = []; }
+  } catch (e) { PRESETS = []; }
   const sel = document.getElementById('preset_select');
+  if (!sel) return;
   sel.innerHTML = '';
   const def = document.createElement('option');
   def.value = '';
-  def.textContent = PRESETS.length ? '— выбрать пресет —' : '— нет пресетов —';
+  def.textContent = PRESETS.length ? t('sub.preset_select_none') : t('sub.preset_empty');
   sel.appendChild(def);
   for (const p of PRESETS) {
     const o = document.createElement('option');
     o.value = p.name;
-    o.textContent = `${p.name} (${p.changes} изм.)`;
+    o.textContent = `${p.name} (${p.changes})`;
     if (selectName && p.name === selectName) o.selected = true;
     sel.appendChild(o);
   }
 }
 
-function onPresetSelected() {
-  const val = document.getElementById('preset_select').value;
-  if (val) document.getElementById('preset_name').value = val;
+function openPresetSaveModal() {
+  const selVal = document.getElementById('preset_select')?.value || '';
+  const inp = document.getElementById('preset_name');
+  if (inp) {
+    inp.value = selVal;
+  }
+  document.getElementById('modal_preset_save')?.showModal();
+  setTimeout(() => inp?.focus(), 30);
 }
 
 async function saveCurrentAsPreset() {
-  const name = document.getElementById('preset_name').value.trim();
-  if (!name) { alert('Введите имя пресета в поле рядом'); return; }
+  const name = (document.getElementById('preset_name')?.value || '').trim();
+  if (!name) {
+    showToast(t('toast.preset_need_name'), 'warning');
+    return;
+  }
   const presetBase = {};
   for (const k of BASE_PRESET_KEYS) presetBase[k] = BASE[k];
   try {
@@ -33,22 +42,35 @@ async function saveCurrentAsPreset() {
       body: JSON.stringify({ name, sha: SCHEMA.sha, VALUES, BASE: presetBase })
     });
     const j = await r.json();
-    if (!j.ok) { alert('Ошибка: ' + j.error); return; }
+    if (!j.ok) {
+      showToast(j.error || 'Error', 'error');
+      return;
+    }
     await refreshPresetsList(j.name);
+    document.getElementById('modal_preset_save')?.close();
     flashSaved();
-  } catch(e) { alert('Ошибка сохранения: ' + e); }
+    showToast(t('toast.preset_saved', { name: j.name }), 'success');
+  } catch (e) {
+    showToast(String(e), 'error');
+  }
 }
 
 async function applySelectedPreset() {
-  const name = document.getElementById('preset_select').value;
-  if (!name) { alert('Выберите пресет из списка'); return; }
+  const name = document.getElementById('preset_select')?.value;
+  if (!name) {
+    showToast(t('toast.preset_pick'), 'warning');
+    return;
+  }
   try {
     const r = await fetch('/api/presets/load', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name })
     });
     const j = await r.json();
-    if (!j.ok) { alert('Ошибка: ' + j.error); return; }
+    if (!j.ok) {
+      showToast(j.error || 'Error', 'error');
+      return;
+    }
     const p = j.preset;
     VALUES = p.VALUES ? { ...p.VALUES } : {};
     if (p.BASE) {
@@ -57,24 +79,34 @@ async function applySelectedPreset() {
       }
     }
     saveState();
+    syncAllStaticInputs();
     updateModCount();
-    renderActiveTab();
+    renderMainCanvas();
     renderSweepPanel();
-  } catch(e) { alert('Ошибка загрузки: ' + e); }
+    showToast(t('toast.preset_loaded', { name }), 'success');
+  } catch (e) {
+    showToast(String(e), 'error');
+  }
 }
 
 async function deleteSelectedPreset() {
-  const name = document.getElementById('preset_select').value;
+  const name = document.getElementById('preset_select')?.value;
   if (!name) return;
-  if (!confirm(`Удалить пресет «${name}» с диска?`)) return;
+  if (!confirm(t('toast.preset_confirm_del', { name }))) return;
   try {
     await fetch('/api/presets/delete', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name })
     });
-    document.getElementById('preset_name').value = '';
     await refreshPresetsList();
-  } catch(e) { alert('Ошибка удаления: ' + e); }
+    showToast(t('toast.preset_deleted', { name }), 'info');
+  } catch (e) {
+    showToast(String(e), 'error');
+  }
+}
+
+function openPhoneBackupModal() {
+  document.getElementById('modal_phone_backup')?.showModal();
 }
 
 function onExportSectionChange() {
@@ -97,18 +129,20 @@ function getSelectedExportSections() {
 async function exportPhoneBackup() {
   const sections = getSelectedExportSections();
   if (!sections.length) {
-    alert('Отметьте хотя бы одну секцию для экспорта (Tunable, Settings, Per-lens или Noise)');
+    showToast(t('toast.phone_need_sec'), 'warning');
     return;
   }
-  const name = document.getElementById('preset_name').value.trim() ||
-               document.getElementById('preset_select').value || '';
+  const name = document.getElementById('preset_select')?.value || '';
   try {
     const r = await fetch('/api/phone/export', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, VALUES, BASE, sections })
     });
     const j = await r.json();
-    if (!j.ok) { alert('Ошибка экспорта: ' + j.error); return; }
+    if (!j.ok) {
+      showToast(j.error || 'Error', 'error');
+      return;
+    }
     let jsonText = JSON.stringify(j.data, null, 2);
     jsonText = jsonText.replace(
       /"(pref_(?:noise|merge|sharpness|saturation|contrast|shadows)_seekbar_key)":\s*(-?\d+)(?=[,\s\r\n}])/g,
@@ -123,8 +157,10 @@ async function exportPhoneBackup() {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+    document.getElementById('modal_phone_backup')?.close();
+    showToast(t('toast.phone_exported', { file: j.filename }), 'success');
   } catch (e) {
-    alert('Ошибка экспорта: ' + e);
+    showToast(String(e), 'error');
   }
 }
 
@@ -140,24 +176,25 @@ async function importPhoneBackup(inputEl) {
       body: JSON.stringify({ backup })
     });
     const j = await r.json();
-    if (!j.ok) { alert('Ошибка импорта: ' + j.error); return; }
-    // Only overwrite VALUES if tunable_settings was actually present in the file
+    if (!j.ok) {
+      showToast(j.error || 'Error', 'error');
+      return;
+    }
     if (j.has_tunables && j.VALUES !== null) {
       VALUES = j.VALUES;
     }
-    // Only update BASE keys that were present in the imported sections
     if (j.BASE && Object.keys(j.BASE).length) {
       BASE = { ...BASE, ...j.BASE };
     }
     saveState();
+    syncAllStaticInputs();
     updateModCount();
-    renderActiveTab();
+    renderMainCanvas();
     renderSweepPanel();
-    const st = document.getElementById('status');
-    st.className = 'ok';
+    document.getElementById('modal_phone_backup')?.close();
     const secs = (j.sections || []).join(', ');
-    st.textContent = `Импортирован ${file.name} [${secs}]`;
+    showToast(t('toast.phone_imported', { file: file.name, secs }), 'success');
   } catch (e) {
-    alert('Ошибка чтения JSON бэкапа: ' + e);
+    showToast(String(e), 'error');
   }
 }

@@ -6,7 +6,7 @@ function getSweepDescriptor() {
     const raw = BASE[s.id];
     const current = (raw === '' || raw === null || raw === undefined || !Number.isFinite(Number(raw))) ? s.default : Number(raw);
     return {
-      target: 'main', key: s.id, name: s.id, title: s.title_ru, stage: s.target,
+      target: 'main', key: s.id, name: s.id, title: getSliderDisplayTitle(s), stage: s.target,
       type: 'DECIMAL', min: s.min, max: s.max, step: s.step, default: s.default, current
     };
   }
@@ -84,6 +84,7 @@ function selectSweep(target, key) {
   }
   SWEEP.target = target;
   SWEEP.key = key;
+  renderMainSliders();
   renderActiveTab();
   renderSweepPanel();
 }
@@ -91,6 +92,7 @@ function selectSweep(target, key) {
 function clearSweep() {
   SWEEP.target = null;
   SWEEP.key = null;
+  renderMainSliders();
   renderActiveTab();
   renderSweepPanel();
 }
@@ -102,44 +104,49 @@ function updateSweepParams() {
   if (cntEl) SWEEP.count = Math.max(2, Math.min(30, Math.round(Number(cntEl.value) || 5)));
   const desc = getSweepDescriptor();
   const vals = computeSweepValues(desc);
-  document.getElementById('sweep_preview').textContent = `Значения (${vals.length}): ${vals.join(', ')}`;
-  document.getElementById('run_sweep').textContent = `🧪 Запустить автотест (${vals.length} фото)`;
+  document.getElementById('sweep_preview').textContent = t('sweep.preview', { n: vals.length, vals: vals.join(', ') });
+  const lbl = document.getElementById('run_sweep_lbl');
+  if (lbl) lbl.textContent = t('sweep.run_btn', { n: vals.length });
 }
 
 function renderSweepPanel() {
   const panel = document.getElementById('sweep_panel');
+  if (!panel) return;
   const desc = getSweepDescriptor();
   if (!desc) {
-    panel.style.display = 'none';
+    panel.classList.add('hidden');
     return;
   }
-  panel.style.display = 'block';
-  document.getElementById('sweep_title').textContent = desc.title;
+  panel.classList.remove('hidden');
+  document.getElementById('sweep_title').textContent = t('sweep.title', { title: desc.title });
 
   const isNumeric = desc.type === 'INTEGER' || desc.type === 'DECIMAL';
-  const note = desc.stage === 'ESD4D' ? 'слияние + пост на каждом шаге' : 'слияние 1 раз + N раз пост';
+  const note = desc.stage === 'ESD4D' ? t('sweep.note_esd4d') : t('sweep.note_post');
   document.getElementById('sweep_meta').innerHTML =
-    `<span class="tag-pill">${esc(desc.stage)}</span>` +
-    `<span class="ctrl-key">${esc(desc.name)} · ${note}</span>`;
+    `<span class="badge badge-sm badge-ghost studio-mono">${esc(desc.stage)}</span>` +
+    `<span class="studio-mono truncate">${esc(desc.name)} · ${esc(note)}</span>`;
 
   const ctrlBox = document.getElementById('sweep_controls');
   if (isNumeric) {
-    ctrlBox.style.display = 'grid';
+    ctrlBox.classList.remove('hidden');
     ctrlBox.innerHTML = `
-      <div class="sweep-field">
-        <label>Диапазон от [${desc.min}..${desc.max}] (%)</label>
-        <input type="number" id="sweep_pct" min="1" max="100" step="5" value="${SWEEP.pct}" oninput="updateSweepParams()">
+      <div>
+        <label class="text-sm text-base-content/80 block mb-1">${esc(t('sweep.range_pct', { min: desc.min, max: desc.max }))}</label>
+        <input type="number" id="sweep_pct" class="input input-sm w-full bg-base-200 border-base-content/20 studio-mono text-sm"
+               min="1" max="100" step="5" value="${SWEEP.pct}" oninput="updateSweepParams()">
       </div>
-      <div class="sweep-field">
-        <label>Кол-во значений (шаг ${desc.step})</label>
-        <input type="number" id="sweep_count" min="2" max="30" step="1" value="${SWEEP.count}" oninput="updateSweepParams()">
+      <div>
+        <label class="text-sm text-base-content/80 block mb-1">${esc(t('sweep.count_label', { step: desc.step }))}</label>
+        <input type="number" id="sweep_count" class="input input-sm w-full bg-base-200 border-base-content/20 studio-mono text-sm"
+               min="2" max="30" step="1" value="${SWEEP.count}" oninput="updateSweepParams()">
       </div>`;
   } else {
-    ctrlBox.style.display = 'none';
+    ctrlBox.classList.add('hidden');
     ctrlBox.innerHTML = '';
   }
 
   const vals = computeSweepValues(desc);
-  document.getElementById('sweep_preview').textContent = `Значения (${vals.length}): ${vals.join(', ')}`;
-  document.getElementById('run_sweep').textContent = `🧪 Запустить автотест (${vals.length} фото)`;
+  document.getElementById('sweep_preview').textContent = t('sweep.preview', { n: vals.length, vals: vals.join(', ') });
+  const lbl = document.getElementById('run_sweep_lbl');
+  if (lbl) lbl.textContent = t('sweep.run_btn', { n: vals.length });
 }

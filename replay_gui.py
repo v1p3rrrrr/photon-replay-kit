@@ -23,7 +23,19 @@ from gui.presets import (
     save_last_state,
     save_preset,
 )
-from gui.runner import find_bursts, lock, start_run, state, status_payload
+from gui.runner import (
+    clear_history,
+    find_bursts,
+    find_paired_jpg,
+    get_history,
+    get_history_file,
+    pick_native_path,
+    lock,
+    open_folder,
+    start_run,
+    state,
+    status_payload,
+)
 from gui.schema import get_schema
 
 PORT = int(os.environ.get("PORT", "8787"))
@@ -61,12 +73,17 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(length) or b"{}")
 
+    def _serve_path(self, path):
+        if not path or not path.is_file():
+            return self._json({"error": "not found"}, 404)
+        self._send(200, path.read_bytes(), CTYPES.get(path.suffix.lower(), "application/octet-stream"))
+
     def _serve_static(self, rel_path):
         base = STATIC_DIR.resolve()
         path = (base / rel_path).resolve()
-        if not path.is_relative_to(base) or not path.is_file():
+        if not path.is_relative_to(base):
             return self._json({"error": "not found"}, 404)
-        self._send(200, path.read_bytes(), CTYPES.get(path.suffix.lower(), "application/octet-stream"))
+        self._serve_path(path)
 
     def _serve_file(self, u):
         rel = parse_qs(u.query).get("n", [""])[0]
@@ -77,9 +94,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "no run yet"}, 400)
         base = Path(out).resolve()
         path = (base / rel).resolve()
-        if not path.is_relative_to(base) or not path.is_file() or path.name.startswith("."):
+        if not path.is_relative_to(base) or path.name.startswith("."):
             return self._json({"error": "not found"}, 404)
-        self._send(200, path.read_bytes(), CTYPES.get(path.suffix.lower(), "application/octet-stream"))
+        self._serve_path(path)
+
+    def _serve_ref_jpg(self, u):
+        burst = parse_qs(u.query).get("burst", [""])[0]
+        jpg = find_paired_jpg(burst)
+        if not jpg:
+            return self._json({"error": "paired jpg not found"}, 404)
+        self._serve_path(jpg)
+
+    def _serve_history_file(self, u):
+        run_id = parse_qs(u.query).get("id", [""])[0]
+        if not run_id:
+            return self._json({"error": "bad id"}, 400)
+        path = get_history_file(run_id)
+        if not path:
+            return self._json({"error": "not found"}, 404)
+        self._serve_path(path)
 
     def do_GET(self):
         u = urlparse(self.path)
@@ -95,8 +128,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(list_presets())
         if u.path == "/api/bursts":
             return self._json(find_bursts())
+        if u.path == "/api/fs-list":
+            qs = parse_qs(u.query)
+            raw_path = qs.get("path", [""])[0]
+            mode = qs.get("mode", ["burst"])[0]
+            return self._json(list_filesystem(raw_path, mode))
         if u.path == "/api/status":
             return self._json(status_payload())
+        if u.path == "/api/history":
+            return self._json(get_history())
+        if u.path == "/api/history/file":
+            return self._serve_history_file(u)
+        if u.path == "/api/ref-jpg":
+            return self._serve_ref_jpg(u)
         if u.path == "/api/file":
             return self._serve_file(u)
         self._json({"error": "not found"}, 404)
@@ -139,6 +183,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(import_phone_backup(form, get_schema(force_refresh=False)))
             except UserError as exc:
                 return self._json({"ok": False, "error": str(exc)}, 400)
+        if u.path == "/api/open-folder":
+            try:
+                return self._json(open_folder(form.get("path")))
+            except UserError as exc:
+                return self._json({"ok": False, "error": str(exc)}, 400)
+        if u.path == "/api/pick-path":
+            try:
+                return self._json(pick_native_path(form.get("kind"), form.get("initial") or ""))
+            except UserError as exc:
+                return self._json({"ok": False, "error": str(exc)}, 400)
+        if u.path == "/api/history/clear":
+            return self._json(clear_history())
         if u.path != "/api/run":
             return self._json({"error": "not found"}, 404)
 

@@ -53,6 +53,8 @@ def save_last_state(payload):
         "VALUES": payload.get("VALUES") or {},
         "BASE": payload.get("BASE") or {},
         "activeTab": payload.get("activeTab") or "__io__",
+        "FAVORITES": payload.get("FAVORITES") or [],
+        "UI": payload.get("UI") or {},
     }
     LAST_STATE_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
