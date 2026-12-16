@@ -202,13 +202,7 @@ def export_phone_backup(payload, schema):
                 continue
             bkey = field_backup_key(f)
             fkey = f["key"]
-            if bkey == "ESD4D.alignerSelect" and fkey not in values:
-                motion = base.get("motion")
-                raw_val = motion if motion in ("halide", "flownet", "off") else f.get("default")
-            elif fkey in values:
-                raw_val = values[fkey]
-            else:
-                raw_val = f.get("default")
+            raw_val = values[fkey] if fkey in values else f.get("default")
 
             if ftype == "CHOICE":
                 tunable_out[bkey] = str(raw_val)
@@ -299,8 +293,6 @@ def import_phone_backup(payload, schema):
                     is_def = (abs(val - float(f.get("default", 0.0))) < 1e-6)
                 elif ftype == "CHOICE":
                     val = str(raw_val)
-                    if bkey == "ESD4D.alignerSelect" and val in ("halide", "flownet", "off"):
-                        new_base["motion"] = val
                     is_def = (val == str(f.get("default", "")))
                 else:
                     continue

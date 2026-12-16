@@ -29,14 +29,16 @@ from gui.runner import (
     find_paired_jpg,
     get_history,
     get_history_file,
-    pick_native_path,
     lock,
     open_folder,
+    pick_native_path,
     start_run,
     state,
     status_payload,
+    stop_run,
 )
 from gui.schema import get_schema
+from gui.sysinfo import get_sys_metrics
 
 PORT = int(os.environ.get("PORT", "8787"))
 STATIC_DIR = KIT / "gui" / "static"
@@ -128,11 +130,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(list_presets())
         if u.path == "/api/bursts":
             return self._json(find_bursts())
-        if u.path == "/api/fs-list":
-            qs = parse_qs(u.query)
-            raw_path = qs.get("path", [""])[0]
-            mode = qs.get("mode", ["burst"])[0]
-            return self._json(list_filesystem(raw_path, mode))
         if u.path == "/api/status":
             return self._json(status_payload())
         if u.path == "/api/history":
@@ -143,6 +140,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._serve_ref_jpg(u)
         if u.path == "/api/file":
             return self._serve_file(u)
+        if u.path == "/api/sysinfo":
+            return self._json(get_sys_metrics())
         self._json({"error": "not found"}, 404)
 
     def do_POST(self):
@@ -178,6 +177,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "filename": filename, "data": data})
             except UserError as exc:
                 return self._json({"ok": False, "error": str(exc)}, 400)
+        if u.path == "/api/stop":
+            return self._json(stop_run())
         if u.path == "/api/phone/import":
             try:
                 return self._json(import_phone_backup(form, get_schema(force_refresh=False)))

@@ -26,12 +26,13 @@ function collectPayload() {
   }
   const payload = {
     burst: getActiveBurstPath(),
-    out: BASE.out, motion: BASE.motion,
+    out: BASE.out,
     cfa: BASE.cfa, rotation: BASE.rotation,
     noise_s: BASE.noise_s, noise_o: BASE.noise_o,
     noise_profile_occurrence: BASE.noise_profile_occurrence,
     fixed_noise: BASE.fixed_noise, gainmap: BASE.gainmap,
     keep_intermediate: BASE.keep_intermediate,
+    step_timeout: BASE.step_timeout,
     tunables: BASE.tunables, build: BASE.build,
     esd4d_tunables, post_prefs
   };
@@ -41,22 +42,33 @@ function collectPayload() {
   return payload;
 }
 
-function setButtonsBusy(isBusy) {
-  busy = isBusy;
-  const runBtn = document.getElementById('run');
-  if (runBtn) runBtn.disabled = isBusy;
+function setRunButtonState(isRunning) {
+  busy = isRunning;
+  const btn = document.getElementById('run');
+  const ic = document.getElementById('run_icon');
+  const lbl = document.getElementById('run_lbl');
+  if (btn) {
+    btn.disabled = false;
+    btn.className = 'btn btn-sm gap-1.5 font-semibold w-36 justify-center shrink-0 ' + (
+      isRunning ? 'btn-error' : 'btn-primary'
+    );
+  }
+  if (ic) ic.setAttribute('data-icon', isRunning ? 'square' : 'play');
+  if (lbl) lbl.textContent = t(isRunning ? 'top.stop' : 'top.run');
+  hydrateStaticIcons();
+
   const swBtn = document.getElementById('run_sweep');
-  if (swBtn) swBtn.disabled = isBusy;
+  if (swBtn) swBtn.disabled = isRunning;
 }
 
 function setStatusBadge(text, kind = 'idle') {
   const st = document.getElementById('status');
   if (!st) return;
   const clsMap = {
-    idle: 'badge badge-sm badge-ghost studio-mono min-w-[148px] justify-center truncate text-sm',
-    running: 'badge badge-sm badge-info studio-mono min-w-[148px] justify-center truncate text-sm',
-    ok: 'badge badge-sm badge-success studio-mono min-w-[148px] justify-center truncate text-sm',
-    err: 'badge badge-sm badge-error studio-mono min-w-[148px] justify-center truncate text-sm',
+    idle: 'badge badge-sm badge-ghost studio-mono min-w-[132px] justify-center truncate text-sm',
+    running: 'badge badge-sm badge-info studio-mono min-w-[132px] justify-center truncate text-sm',
+    ok: 'badge badge-sm badge-success studio-mono min-w-[132px] justify-center truncate text-sm',
+    err: 'badge badge-sm badge-error studio-mono min-w-[132px] justify-center truncate text-sm',
   };
   st.className = clsMap[kind] || clsMap.idle;
   st.textContent = text;
@@ -64,7 +76,7 @@ function setStatusBadge(text, kind = 'idle') {
 
 async function startJob(payload) {
   if (busy) return;
-  setButtonsBusy(true);
+  setRunButtonState(true);
   setStatusBadge(t('status.starting'), 'running');
   const logEl = document.getElementById('log');
   if (logEl) logEl.textContent = '';
@@ -81,14 +93,41 @@ async function startJob(payload) {
   } catch (e) { j = { ok: false, error: String(e) }; }
 
   if (!j.ok) {
+    setRunButtonState(false);
     setStatusBadge(t('status.start_err'), 'err');
     if (cmdEl) cmdEl.textContent = '—';
     showToast(j.error || t('status.start_err'), 'error');
-    setButtonsBusy(false);
     return;
   }
   if (cmdEl) cmdEl.textContent = j.cmd;
   poll();
+}
+
+function onRunStopClick() {
+  if (busy) {
+    stopCurrentRun();
+  } else {
+    runPipeline();
+  }
+}
+
+async function stopCurrentRun() {
+  const btn = document.getElementById('run');
+  const lbl = document.getElementById('run_lbl');
+  if (lbl) lbl.textContent = t('top.stopping');
+  if (btn) btn.disabled = true;
+
+  try {
+    const r = await fetch('/api/stop', { method: 'POST', body: '{}' });
+    const j = await r.json();
+    if (j.ok) {
+      showToast(t('toast.stopped'), 'info');
+    } else {
+      showToast(j.error || 'Stop failed', 'error');
+    }
+  } catch (e) {
+    showToast(String(e), 'error');
+  }
 }
 
 function runPipeline() {
@@ -98,7 +137,7 @@ function runPipeline() {
 function runSweep() {
   const desc = getSweepDescriptor();
   if (!desc) return;
-  const values = computeSweepValues(desc);
+  const values = parseSweepValuesText();
   if (!values.length) {
     showToast(t('toast.sweep_bad_vals'), 'warning');
     return;
@@ -118,6 +157,10 @@ async function poll() {
   try { s = await (await fetch('/api/status')).json(); }
   catch (e) { setTimeout(poll, 1000); return; }
 
+  if (s.sys) {
+    renderSysMetrics(s.sys, Boolean(s.hardware_warn));
+  }
+
   const logEl = document.getElementById('log');
   if (logEl) {
     const inspBody = logEl.parentElement;
@@ -129,7 +172,10 @@ async function poll() {
   }
 
   if (s.running) {
-    setStatusBadge(t('status.running', { sec: s.elapsed_s }), 'running');
+    const statusTxt = s.progress
+      ? t('status.running_step', { step: s.progress, sec: s.elapsed_s })
+      : t('status.running', { sec: s.elapsed_s });
+    setStatusBadge(statusTxt, 'running');
     setTimeout(poll, 650);
     return;
   }
@@ -139,7 +185,10 @@ async function poll() {
     renderHistoryList();
   }
 
-  if (s.code === 0) {
+  if (s.stopped) {
+    setStatusBadge(t('status.stopped'), 'err');
+    setInspectorTab('log');
+  } else if (s.code === 0) {
     setStatusBadge(t('status.done', { sec: s.elapsed_s }), 'ok');
     LAST_RUN = {
       out_dir: s.out_dir || '',
@@ -166,7 +215,7 @@ async function poll() {
     if (UI.dockCollapsed) toggleRightDock(false);
     setInspectorTab('log');
   }
-  setButtonsBusy(false);
+  setRunButtonState(false);
 }
 
 /* ---------- Camera & EXIF & Files Inspector ---------- */
@@ -251,13 +300,6 @@ function updateFilesInspector(runData) {
   box.innerHTML = html;
 }
 
-function showExif(exifText) {
-  const exifBox = document.getElementById('exif_box');
-  if (exifBox) {
-    exifBox.textContent = exifText || t('insp.exif_empty');
-  }
-}
-
 /* ---------- Single Viewer Pan & Zoom ---------- */
 
 function applySingleTransform() {
@@ -327,6 +369,10 @@ function setSingleImage(url, title, exifText) {
     empty.classList.add('hidden');
     img.classList.remove('hidden');
     singleZoomFit(true);
+    const hData = computeImageRgbHistogram(img);
+    const hCanv = document.getElementById('single_hist_canvas');
+    if (hCanv && hData) renderRgbHistogramOnCanvas(hCanv, hData);
+    updateHistogramVisibility();
   };
   img.src = url;
 }
@@ -512,19 +558,29 @@ function showSweepResults(sweep) {
 
   SWEEP_SELECTED.clear();
   const items = sweep?.items || [];
-  if (badge) badge.textContent = String(items.length);
+  const okItems = items.filter(it => it.status === 'ok' && it.file);
+  if (badge) badge.textContent = String(okItems.length);
 
   const hasRef = Boolean(LAST_RUN.ref_jpg_name || getActivePairedJpgInfo());
-  if (lbl) lbl.textContent = items.length ? t('sweep_view.summary', { name: sweep.name, n: items.length }) : t('sweep_view.not_found');
+  if (lbl) {
+    if (items.length) {
+      lbl.textContent = sweep.had_errors
+        ? t('sweep_view.partial_ok', { name: sweep.name, ok: okItems.length, total: items.length })
+        : t('sweep_view.summary', { name: sweep.name, n: items.length });
+    } else {
+      lbl.textContent = t('sweep_view.not_found');
+    }
+  }
+
   if (bCopy) {
     bCopy.classList.toggle('hidden', !sweep?.folder);
     bCopy.title = sweep?.folder || '';
   }
   if (bOpen) bOpen.classList.toggle('hidden', !sweep?.folder);
-  if (bCmp) bCmp.classList.toggle('hidden', !items.length);
+  if (bCmp) bCmp.classList.toggle('hidden', !okItems.length);
   if (lblPhone) {
-    lblPhone.classList.toggle('hidden', !(items.length && hasRef));
-    lblPhone.classList.toggle('flex', Boolean(items.length && hasRef));
+    lblPhone.classList.toggle('hidden', !(okItems.length && hasRef));
+    lblPhone.classList.toggle('flex', Boolean(okItems.length && hasRef));
   }
 
   if (!items.length) {
@@ -534,91 +590,109 @@ function showSweepResults(sweep) {
     return;
   }
 
-  showExif(items[0].exif || '');
+  const firstOk = items.find(it => it.status === 'ok' && it.exif);
+  showExif(firstOk ? firstOk.exif : '');
 
   const grid = document.createElement('div');
   grid.className = 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3';
 
   items.forEach((item, idx) => {
-    const url = '/api/file?n=' + encodeURIComponent(item.rel_path) + '&t=' + Date.now();
-    item._url = url;
-
+    const isError = item.status === 'error';
     const card = document.createElement('div');
-    card.className = 'bg-base-100 border border-base-content/20 rounded-box overflow-hidden flex flex-col hover:border-primary/60 transition-colors';
+    card.className = 'bg-base-100 border rounded-box overflow-hidden flex flex-col transition-colors ' + (
+      isError ? 'border-error/40 bg-error/5' : 'border-base-content/20 hover:border-primary/60'
+    );
     card.dataset.sweepIdx = String(idx);
 
-    const thumbWrap = document.createElement('div');
-    thumbWrap.className = 'relative bg-base-300 h-44 overflow-hidden group';
+    if (isError) {
+      const errBox = document.createElement('div');
+      errBox.className = 'h-44 p-3 flex flex-col justify-between text-xs bg-base-300/60 select-text';
+      const badgeTxt = item.is_timeout ? t('sweep_view.timeout_badge') : t('sweep_view.err_badge');
+      errBox.innerHTML = `
+        <div class="flex items-center justify-between">
+          <span class="badge badge-sm badge-error font-semibold">${esc(badgeTxt)}</span>
+          <span class="studio-mono text-accent font-semibold">${esc(sweep.name)}=${esc(item.value)}</span>
+        </div>
+        <p class="text-error/90 leading-snug break-words my-1">${esc(item.error || 'Unknown error')}</p>
+        <span class="text-base-content/50">${esc(t('sys.hw_warn_tip'))}</span>`;
+      card.appendChild(errBox);
+    } else {
+      const url = '/api/file?n=' + encodeURIComponent(item.rel_path) + '&t=' + Date.now();
+      item._url = url;
 
-    const img = document.createElement('img');
-    img.src = url;
-    img.loading = 'lazy';
-    img.className = 'w-full h-full object-cover cursor-zoom-in transition-transform duration-200 group-hover:scale-[1.02]';
-    img.title = `${sweep.name} = ${item.value} (${t('sweep_view.open_tip')})`;
-    img.onclick = () => {
-      setSingleImage(url, `${sweep.name} = ${item.value}`, item.exif || '');
-      setViewMode('single');
-    };
-    thumbWrap.appendChild(img);
+      const thumbWrap = document.createElement('div');
+      thumbWrap.className = 'relative bg-base-300 h-44 overflow-hidden group';
 
-    const chkLabel = document.createElement('label');
-    chkLabel.className = 'absolute top-2 left-2 flex items-center gap-1.5 bg-base-300/90 backdrop-blur px-2 py-1 rounded border border-base-content/20 cursor-pointer text-sm';
-    const chk = document.createElement('input');
-    chk.type = 'checkbox';
-    chk.className = 'checkbox checkbox-sm checkbox-primary';
-    chk.onchange = () => {
-      if (chk.checked) {
-        if (SWEEP_SELECTED.size >= 6) {
-          chk.checked = false;
-          showToast(t('toast.sweep_max6'), 'warning');
-          return;
+      const img = document.createElement('img');
+      img.src = url;
+      img.loading = 'lazy';
+      img.className = 'w-full h-full object-cover cursor-zoom-in transition-transform duration-200 group-hover:scale-[1.02]';
+      img.title = `${sweep.name} = ${item.value} (${t('sweep_view.open_tip')})`;
+      img.onclick = () => {
+        setSingleImage(url, `${sweep.name} = ${item.value}`, item.exif || '');
+        setViewMode('single');
+      };
+      thumbWrap.appendChild(img);
+
+      const chkLabel = document.createElement('label');
+      chkLabel.className = 'absolute top-2 left-2 flex items-center gap-1.5 bg-base-300/90 backdrop-blur px-2 py-1 rounded border border-base-content/20 cursor-pointer text-sm';
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.className = 'checkbox checkbox-sm checkbox-primary';
+      chk.onchange = () => {
+        if (chk.checked) {
+          if (SWEEP_SELECTED.size >= 6) {
+            chk.checked = false;
+            showToast(t('toast.sweep_max6'), 'warning');
+            return;
+          }
+          SWEEP_SELECTED.add(idx);
+        } else {
+          SWEEP_SELECTED.delete(idx);
         }
-        SWEEP_SELECTED.add(idx);
-      } else {
-        SWEEP_SELECTED.delete(idx);
-      }
-      card.classList.toggle('ring-2', chk.checked);
-      card.classList.toggle('ring-primary', chk.checked);
-      updateSweepCompareButton();
-    };
-    chkLabel.appendChild(chk);
-    chkLabel.appendChild(document.createTextNode(t('sweep_view.select_chk')));
-    thumbWrap.appendChild(chkLabel);
+        card.classList.toggle('ring-2', chk.checked);
+        card.classList.toggle('ring-primary', chk.checked);
+        updateSweepCompareButton();
+      };
+      chkLabel.appendChild(chk);
+      chkLabel.appendChild(document.createTextNode(t('sweep_view.select_chk')));
+      thumbWrap.appendChild(chkLabel);
 
-    const foot = document.createElement('div');
-    foot.className = 'p-2.5 flex items-center justify-between gap-2 border-t border-base-content/15 text-sm';
+      const foot = document.createElement('div');
+      foot.className = 'p-2.5 flex items-center justify-between gap-2 border-t border-base-content/15 text-sm';
 
-    const valSpan = document.createElement('span');
-    valSpan.className = 'studio-mono font-semibold text-accent truncate';
-    valSpan.textContent = `${sweep.name}=${item.value}`;
-    valSpan.title = `${sweep.name} = ${item.value}`;
-    foot.appendChild(valSpan);
+      const valSpan = document.createElement('span');
+      valSpan.className = 'studio-mono font-semibold text-accent truncate';
+      valSpan.textContent = `${sweep.name}=${item.value}`;
+      valSpan.title = `${sweep.name} = ${item.value}`;
+      foot.appendChild(valSpan);
 
-    const btns = document.createElement('div');
-    btns.className = 'flex items-center gap-1 shrink-0';
+      const btns = document.createElement('div');
+      btns.className = 'flex items-center gap-1 shrink-0';
 
-    const exifBtn = document.createElement('button');
-    exifBtn.type = 'button';
-    exifBtn.className = 'btn btn-sm btn-ghost px-2 border border-base-content/15 text-sm';
-    exifBtn.textContent = 'EXIF';
-    exifBtn.title = t('sweep_view.exif_tip');
-    exifBtn.onclick = () => {
-      showExif(item.exif || '');
-      setInspectorTab('exif');
-    };
-    btns.appendChild(exifBtn);
+      const exifBtn = document.createElement('button');
+      exifBtn.type = 'button';
+      exifBtn.className = 'btn btn-sm btn-ghost px-2 border border-base-content/15 text-sm';
+      exifBtn.textContent = 'EXIF';
+      exifBtn.title = t('sweep_view.exif_tip');
+      exifBtn.onclick = () => {
+        showExif(item.exif || '');
+        setInspectorTab('exif');
+      };
+      btns.appendChild(exifBtn);
 
-    const dl = document.createElement('a');
-    dl.className = 'btn btn-sm btn-ghost px-2 border border-base-content/15';
-    dl.href = url;
-    dl.download = item.file;
-    dl.innerHTML = icon('download', 'w-4 h-4');
-    dl.title = item.file;
-    btns.appendChild(dl);
+      const dl = document.createElement('a');
+      dl.className = 'btn btn-sm btn-ghost px-2 border border-base-content/15';
+      dl.href = url;
+      dl.download = item.file;
+      dl.innerHTML = icon('download', 'w-4 h-4');
+      dl.title = item.file;
+      btns.appendChild(dl);
 
-    foot.appendChild(btns);
-    card.appendChild(thumbWrap);
-    card.appendChild(foot);
+      foot.appendChild(btns);
+      card.appendChild(thumbWrap);
+      card.appendChild(foot);
+    }
     grid.appendChild(card);
   });
 
@@ -649,27 +723,28 @@ function openSweepFolder() {
 async function compareSelectedSweep() {
   const sweep = LAST_RUN.sweep;
   const items = sweep?.items || [];
-  if (!items.length) return;
+  const okItems = items.map((it, idx) => ({ ...it, _idx: idx })).filter(it => it.status === 'ok' && it._url);
+  if (!okItems.length) return;
 
   const incPhone = Boolean(document.getElementById('chk_sweep_inc_phone')?.checked);
   const hasRef = Boolean(LAST_RUN.ref_jpg_name || getActivePairedJpgInfo());
   const usePhone = incPhone && hasRef;
 
-  let indices = Array.from(SWEEP_SELECTED).sort((a, b) => a - b);
-  if (indices.length === 0) {
+  let candidates = okItems.filter(it => SWEEP_SELECTED.has(it._idx));
+  if (candidates.length === 0) {
     const maxSlots = usePhone ? 5 : 6;
-    if (items.length <= maxSlots) {
-      indices = items.map((_, i) => i);
+    if (okItems.length <= maxSlots) {
+      candidates = okItems;
     } else {
       const picked = new Set();
       for (let i = 0; i < maxSlots; i++) {
-        picked.add(Math.round((i * (items.length - 1)) / (maxSlots - 1)));
+        picked.add(Math.round((i * (okItems.length - 1)) / (maxSlots - 1)));
       }
-      indices = Array.from(picked).sort((a, b) => a - b);
+      candidates = Array.from(picked).sort((a, b) => a - b).map(i => okItems[i]);
     }
   } else {
     const minNeeded = usePhone ? 1 : 2;
-    if (indices.length < minNeeded) {
+    if (candidates.length < minNeeded) {
       showToast(t('toast.sweep_min2'), 'warning');
       return;
     }
@@ -681,9 +756,8 @@ async function compareSelectedSweep() {
     if (phoneSlot) slots.push(phoneSlot);
   }
 
-  for (const idx of indices) {
+  for (const it of candidates) {
     if (slots.length >= 6) break;
-    const it = items[idx];
     slots.push({
       id: `sweep_${sweep.name}_${it.value}`,
       title: `${sweep.name} = ${it.value}`,
@@ -854,9 +928,61 @@ function compareSelectedHistory() {
   }
 }
 
+function takeSingleSnapshot() {
+  const canvas = document.getElementById('single_canvas');
+  const img = document.getElementById('single_img');
+  if (!canvas || !img || img.classList.contains('hidden') || !img.naturalWidth) {
+    showToast(t('toast.no_result'), 'warning');
+    return;
+  }
+
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cw = canvas.clientWidth;
+  const ch = canvas.clientHeight;
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = Math.round(cw * dpr);
+  outCanvas.height = Math.round(ch * dpr);
+
+  const ctx = outCanvas.getContext('2d', { colorSpace: 'srgb' });
+  ctx.fillStyle = '#0e1014';
+  ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+  ctx.scale(dpr, dpr);
+
+  ctx.drawImage(
+    img,
+    SINGLE_VIEW.tx, SINGLE_VIEW.ty,
+    SINGLE_VIEW.natW * SINGLE_VIEW.scale, SINGLE_VIEW.natH * SINGLE_VIEW.scale
+  );
+
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  const baseName = (LAST_RUN.stem || 'single').replace(/[^\w.-]+/g, '_');
+  const fileName = `photon_snap_${baseName}_${stamp}.png`;
+
+  outCanvas.toBlob((blob) => {
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    showToast(t('toast.snap_saved', { name: fileName }), 'success');
+  }, 'image/png');
+}
+
 /* ---------- App Boot ---------- */
 
 (async function init() {
+  try {
+    const rawSaved = localStorage.getItem(STORAGE_KEY);
+    if (rawSaved) {
+      const parsed = JSON.parse(rawSaved);
+      if (parsed?.UI?.lang) UI.lang = parsed.UI.lang;
+    }
+  } catch (e) { }
+  applyI18n();
   hydrateStaticIcons();
   initInspectorResizer();
   initSinglePanZoom();
@@ -866,6 +992,8 @@ function compareSelectedHistory() {
   await loadBursts();
   await loadSchema(false);
   await loadHistory();
+  refreshSysInfo();
+  setInterval(refreshSysInfo, 3000);
   window.addEventListener('resize', () => {
     onViewportResized();
   });

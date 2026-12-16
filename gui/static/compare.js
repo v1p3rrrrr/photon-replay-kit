@@ -22,7 +22,7 @@ function revokeSlotBlob(slot) {
   if (!slot || !slot._blobUrl) return;
   const stillUsed = COMPARE.slots.some(s => s !== slot && s._blobUrl === slot._blobUrl);
   if (!stillUsed) {
-    try { URL.revokeObjectURL(slot._blobUrl); } catch (e) {}
+    try { URL.revokeObjectURL(slot._blobUrl); } catch (e) { }
   }
 }
 
@@ -487,10 +487,17 @@ function renderGridStage(stage) {
       slot.natH = img.naturalHeight;
       const resEl = document.getElementById('cmp_res_' + idx);
       if (resEl) resEl.textContent = `${slot.natW}×${slot.natH}`;
+      const hData = computeImageRgbHistogram(img);
+      renderRgbHistogramOnCanvas(hCanvas, hData);
+      updateHistogramVisibility();
       applyAllCompareTransforms();
     };
 
     vp.appendChild(img);
+    const hCanvas = document.createElement('canvas');
+    hCanvas.id = 'cmp_hist_' + idx;
+    hCanvas.className = 'hist-hud absolute bottom-2 left-2 w-36 h-12 rounded-lg pointer-events-none z-20 shadow-xl border border-white/10';
+    vp.appendChild(hCanvas);
     attachSyncedPanZoom(vp, () => COMPARE.slots[idx]);
     cell.appendChild(hdr);
     cell.appendChild(vp);
@@ -531,7 +538,8 @@ function renderWipeStage(stage) {
           <img id="cmp_wipe_img_A" src="${esc(slotA.url)}" alt="${esc(slotA.title)}"
                class="absolute top-0 left-0 max-w-none max-h-none pointer-events-none select-none origin-top-left will-change-transform">
         </div>
-
+        <canvas id="cmp_wipe_hist_A" class="hist-hud absolute bottom-3 left-3 w-36 h-12 rounded-lg pointer-events-none z-20 shadow-xl border border-white/10"></canvas>
+<canvas id="cmp_wipe_hist_B" class="hist-hud absolute bottom-3 right-3 w-36 h-12 rounded-lg pointer-events-none z-20 shadow-xl border border-white/10"></canvas>
         <div id="cmp_wipe_bar" class="wipe-handle absolute top-0 bottom-0 w-0.5 bg-white/90 shadow-[0_0_8px_rgba(0,0,0,0.85)] cursor-ew-resize z-10"
              style="left: ${posPct}%;">
           <div class="wipe-handle absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-base-100/95 border-2 border-white text-white text-sm font-bold flex items-center justify-center shadow-lg">
@@ -556,11 +564,17 @@ function renderWipeStage(stage) {
     slotA.natW = imgA.naturalWidth;
     slotA.natH = imgA.naturalHeight;
     applyAllCompareTransforms();
+    const hA = computeImageRgbHistogram(imgA);
+    renderRgbHistogramOnCanvas(document.getElementById('cmp_wipe_hist_A'), hA);
+    updateHistogramVisibility();
   };
   imgB.onload = () => {
     slotB.natW = imgB.naturalWidth;
     slotB.natH = imgB.naturalHeight;
     applyAllCompareTransforms();
+    const hB = computeImageRgbHistogram(imgB);
+    renderRgbHistogramOnCanvas(document.getElementById('cmp_wipe_hist_B'), hB);
+    updateHistogramVisibility();
   };
 
   attachSyncedPanZoom(vp, () => slotA.natW ? slotA : slotB);
@@ -618,4 +632,170 @@ function initCompareModule() {
   }
   updateCompareBadge();
   renderCompareStage();
+}
+
+function takeCompareSnapshot() {
+  if (!COMPARE.slots.length) {
+    showToast(t('toast.no_result'), 'warning');
+    return;
+  }
+
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  const baseName = (LAST_RUN.stem || 'compare').replace(/[^\w.-]+/g, '_');
+
+  if (COMPARE.mode === 'wipe' && COMPARE.slots.length >= 2) {
+    const vp = document.getElementById('cmp_wipe_vp');
+    const slotA = COMPARE.slots[COMPARE.wipeA];
+    const slotB = COMPARE.slots[COMPARE.wipeB];
+    const imgA = document.getElementById('cmp_wipe_img_A');
+    const imgB = document.getElementById('cmp_wipe_img_B');
+    if (!vp || !imgA || !imgB) return;
+
+    const vw = vp.clientWidth;
+    const vh = vp.clientHeight;
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = Math.round(vw * dpr);
+    outCanvas.height = Math.round(vh * dpr);
+
+    const ctx = outCanvas.getContext('2d', { colorSpace: 'srgb' });
+    ctx.fillStyle = '#0e1014';
+    ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+    ctx.scale(dpr, dpr);
+
+    const fitB = getSlotFitScale(vp, slotB);
+    const sB = fitB * COMPARE_CAM.zoom;
+    const txB = vw / 2 - COMPARE_CAM.cx * (slotB.natW * sB);
+    const tyB = vh / 2 - COMPARE_CAM.cy * (slotB.natH * sB);
+    ctx.drawImage(imgB, txB, tyB, slotB.natW * sB, slotB.natH * sB);
+
+    const wipeX = vw * COMPARE.wipePos;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, wipeX, vh);
+    ctx.clip();
+
+    const fitA = getSlotFitScale(vp, slotA);
+    const sA = fitA * COMPARE_CAM.zoom;
+    const txA = vw / 2 - COMPARE_CAM.cx * (slotA.natW * sA);
+    const tyA = vh / 2 - COMPARE_CAM.cy * (slotA.natH * sA);
+    ctx.drawImage(imgA, txA, tyA, slotA.natW * sA, slotA.natH * sA);
+    ctx.restore();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(wipeX, 0);
+    ctx.lineTo(wipeX, vh);
+    ctx.stroke();
+
+    const drawPill = (text, x, y, align) => {
+      ctx.font = '12px system-ui, sans-serif';
+      const tw = ctx.measureText(text).width;
+      const padX = 8, padY = 4, h = 22, w = tw + padX * 2;
+      const rx = align === 'right' ? x - w : x;
+      ctx.fillStyle = 'rgba(18, 20, 25, 0.85)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(rx, y, w, h, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#f1f3f7';
+      ctx.fillText(text, rx + padX, y + 15);
+    };
+    drawPill(`A: ${slotA.title}`, 12, 12, 'left');
+    drawPill(`B: ${slotB.title}`, vw - 12, 12, 'right');
+
+    const fileName = `photon_snap_wipe_${baseName}_${stamp}.png`;
+    outCanvas.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      showToast(t('toast.snap_saved', { name: fileName }), 'success');
+    }, 'image/png');
+    return;
+  }
+
+  const stage = document.getElementById('compare_stage');
+  if (!stage) return;
+  const sw = stage.clientWidth;
+  const sh = stage.clientHeight;
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = Math.round(sw * dpr);
+  outCanvas.height = Math.round(sh * dpr);
+
+  const ctx = outCanvas.getContext('2d', { colorSpace: 'srgb' });
+  ctx.fillStyle = '#0e1014';
+  ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+  ctx.scale(dpr, dpr);
+
+  const stageRect = stage.getBoundingClientRect();
+  COMPARE.slots.forEach((slot, idx) => {
+    const vp = document.getElementById('cmp_vp_' + idx);
+    const img = document.getElementById('cmp_img_' + idx);
+    if (!vp || !img || !slot.natW) return;
+
+    const cell = vp.parentElement;
+    const cellRect = cell.getBoundingClientRect();
+    const ox = cellRect.left - stageRect.left;
+    const oy = cellRect.top - stageRect.top;
+    const cw = cell.clientWidth;
+    const ch = cell.clientHeight;
+    const vpw = vp.clientWidth;
+    const vph = vp.clientHeight;
+    const hdrH = ch - vph;
+
+    ctx.fillStyle = '#181a20';
+    ctx.fillRect(ox, oy, cw, hdrH);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(ox, oy + hdrH);
+    ctx.lineTo(ox + cw, oy + hdrH);
+    ctx.stroke();
+
+    ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.fillStyle = slot.kind === 'phone' ? '#34d399' : '#60a5fa';
+    ctx.fillText(`${idx + 1}.`, ox + 8, oy + 18);
+    ctx.fillStyle = '#f1f3f7';
+    ctx.fillText(slot.title, ox + 24, oy + 18);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(ox, oy + hdrH, vpw, vph);
+    ctx.clip();
+
+    const fit = getSlotFitScale(vp, slot);
+    const s = fit * COMPARE_CAM.zoom;
+    const rw = slot.natW * s;
+    const rh = slot.natH * s;
+    const tx = ox + vpw / 2 - COMPARE_CAM.cx * rw;
+    const ty = (oy + hdrH) + vph / 2 - COMPARE_CAM.cy * rh;
+    ctx.drawImage(img, tx, ty, rw, rh);
+    ctx.restore();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+    ctx.strokeRect(ox, oy, cw, ch);
+  });
+
+  const fileName = `photon_snap_grid_${baseName}_${stamp}.png`;
+  outCanvas.toBlob((blob) => {
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    showToast(t('toast.snap_saved', { name: fileName }), 'success');
+  }, 'image/png');
 }

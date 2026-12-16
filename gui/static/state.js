@@ -1,9 +1,9 @@
-const STORAGE_KEY = 'photon_replay_studio_v6';
+const STORAGE_KEY = 'photon_replay_studio_v7';
 const BASE_PRESET_KEYS = [
-  'motion', 'merge_strength', 'denoise_strength',
+  'merge_strength', 'denoise_strength',
   'sharpness', 'saturation', 'contrast', 'shadows',
   'cfa', 'rotation', 'noise_s', 'noise_o', 'noise_profile_occurrence',
-  'fixed_noise', 'gainmap', 'keep_intermediate', 'tunables'
+  'fixed_noise', 'gainmap', 'keep_intermediate', 'step_timeout', 'tunables'
 ];
 
 let SCHEMA = { sha: '', source: '', fields: [], main_sliders: [], warnings: [] };
@@ -12,12 +12,12 @@ let PRESETS = [];
 let VALUES = {};
 let FAVORITES = [];
 let BASE = {
-  burst_pick: '', burst: '', out: 'out', motion: 'halide',
+  burst_pick: '', burst: '', out: 'out',
   merge_strength: 0, denoise_strength: 0,
   sharpness: 0.20, saturation: 1.0, contrast: 0.0, shadows: 0.0,
   cfa: '', rotation: '', noise_s: '', noise_o: '',
   noise_profile_occurrence: '', fixed_noise: false, gainmap: false,
-  keep_intermediate: false, tunables: '', build: '',
+  keep_intermediate: false, step_timeout: 90, tunables: '', build: '',
   exp_sec_tunable: true, exp_sec_settings: true, exp_sec_per_lens: false, exp_sec_noise: false
 };
 let UI = {
@@ -28,8 +28,9 @@ let UI = {
   inspCollapsed: false,
   expandedViewer: false,
   dockCollapsed: false,
+  showHistogram: true,
 };
-let SWEEP = { target: null, key: null, pct: 100, count: 5 };
+let SWEEP = { target: null, key: null, min: '', max: '', count: 5, valuesText: '' };
 let HISTORY = [];
 let LAST_RUN = {
   out_dir: '', stem: '', burst_path: '', ref_jpg_name: '',
@@ -43,10 +44,10 @@ let COMPARE = {
   wipeB: 1,
 };
 
-// Active left-nav page: '__STAND__' | '__FAV__' | '__MOD__' | 'cat:<CategoryName>'
 let activeNav = '__STAND__';
 let stageFilter = 'all';
 let busy = false;
+let schemaLoading = false;
 let saveTimer = null;
 
 function esc(s) {
@@ -63,7 +64,7 @@ function showToast(msg, level = 'info') {
   el.className = `alert ${cls} py-2 px-3.5 text-sm shadow-lg pointer-events-auto`;
   el.textContent = msg;
   box.appendChild(el);
-  setTimeout(() => { el.remove(); }, 2600);
+  setTimeout(() => { el.remove(); }, 2800);
 }
 
 async function copyToClipboard(text, okMsg) {
@@ -109,7 +110,14 @@ function flashSaved() {
 }
 
 function saveState() {
-  const payload = { VALUES, BASE, activeTab: activeNav, FAVORITES, UI };
+  const payload = {
+    VALUES,
+    BASE,
+    activeTab: activeNav,
+    FAVORITES,
+    UI,
+    SWEEP: { count: SWEEP.count }
+  };
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(payload)); } catch (e) {}
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
@@ -141,7 +149,9 @@ async function loadState() {
       activeNav = normalizeNavFromDisk(disk.activeTab);
       if (Array.isArray(disk.FAVORITES)) FAVORITES = disk.FAVORITES;
       if (disk.UI && typeof disk.UI === 'object') UI = { ...UI, ...disk.UI };
-      if (!['exif', 'log', 'cmd'].includes(UI.inspTab)) UI.inspTab = 'exif';
+      if (disk.SWEEP && Number.isFinite(Number(disk.SWEEP.count))) {
+        SWEEP.count = Math.max(2, Math.min(30, Math.round(Number(disk.SWEEP.count))));
+      }
       loaded = true;
     }
   } catch (e) {}
@@ -153,8 +163,12 @@ async function loadState() {
       activeNav = normalizeNavFromDisk(s.activeTab);
       if (Array.isArray(s.FAVORITES)) FAVORITES = s.FAVORITES;
       if (s.UI && typeof s.UI === 'object') UI = { ...UI, ...s.UI };
+      if (s.SWEEP && Number.isFinite(Number(s.SWEEP.count))) {
+        SWEEP.count = Math.max(2, Math.min(30, Math.round(Number(s.SWEEP.count))));
+      }
     } catch (e) {}
   }
+  if (!['exif', 'log', 'cmd'].includes(UI.inspTab)) UI.inspTab = 'exif';
   applyI18n();
   syncAllStaticInputs();
   applyUiLayoutState();
@@ -296,6 +310,47 @@ function initInspectorResizer() {
   });
 }
 
+function renderSysMetrics(m, warn = false) {
+  const box = document.getElementById('sys_metrics_box');
+  const cpuRamEl = document.getElementById('sys_cpu_ram');
+  const vramRow = document.getElementById('sys_vram_row');
+  const vramEl = document.getElementById('sys_vram');
+  if (!box || !cpuRamEl) return;
+
+  if (m) {
+    const cpuTxt = m.cpu_pct !== null && m.cpu_pct !== undefined ? `${m.cpu_pct}%` : '—';
+    const ramTxt = (m.ram_used_gb !== null && m.ram_total_gb !== null)
+      ? `${m.ram_used_gb}/${m.ram_total_gb}G`
+      : '—';
+    cpuRamEl.textContent = `CPU ${cpuTxt} · RAM ${ramTxt}`;
+
+    if (vramRow && vramEl) {
+      if (m.vram_used_gb !== null && m.vram_total_gb !== null) {
+        vramRow.classList.remove('hidden');
+        vramRow.classList.add('flex');
+        vramEl.textContent = `VRAM ${m.vram_used_gb}/${m.vram_total_gb}G`;
+        vramEl.title = m.gpu_name || '';
+      } else {
+        vramRow.classList.add('hidden');
+        vramRow.classList.remove('flex');
+      }
+    }
+  }
+
+  box.classList.toggle('text-warning', Boolean(warn));
+  box.classList.toggle('bg-warning/10', Boolean(warn));
+  box.classList.toggle('text-base-content/85', !warn);
+  box.title = warn ? t('sys.hw_warn_tip') : '';
+}
+
+async function refreshSysInfo() {
+  if (busy) return;
+  try {
+    const m = await (await fetch('/api/sysinfo')).json();
+    renderSysMetrics(m, document.getElementById('sys_metrics_box')?.classList.contains('text-warning'));
+  } catch (e) {}
+}
+
 function getMainSliders() {
   return (SCHEMA.main_sliders && SCHEMA.main_sliders.length) ? SCHEMA.main_sliders : [];
 }
@@ -318,7 +373,6 @@ function getField(key) {
   return SCHEMA.fields.find(f => f.key === key);
 }
 
-// Strictly dynamic categories directly from PhotonCamera schema fields
 function getSchemaCategories() {
   let pool = SCHEMA.fields || [];
   if (stageFilter !== 'all') {
@@ -425,7 +479,6 @@ function resetAllTunables() {
   for (const s of getMainSliders()) {
     BASE[s.id] = s.default;
   }
-  BASE.motion = 'halide';
   BASE.cfa = '';
   BASE.rotation = '';
   BASE.fixed_noise = false;
@@ -467,28 +520,57 @@ function setStageFilter(stage) {
 
 function updateSchemaBadgeText() {
   const badge = document.getElementById('schema_badge');
+  const dot = document.getElementById('schema_dot');
   if (!badge) return;
+
+  if (schemaLoading) {
+    badge.textContent = t('top.schema_updating');
+    if (dot) dot.className = 'w-2 h-2 rounded-full bg-info animate-pulse shrink-0';
+    return;
+  }
+
   if (SCHEMA.fields && SCHEMA.fields.length) {
     const shaLabel = SCHEMA.sha ? SCHEMA.sha.slice(0, 7) : 'cache';
     badge.textContent = `Photon ${shaLabel} · ${SCHEMA.fields.length}`;
-    badge.title = `${getMainSliders().length} + ${SCHEMA.fields.length} (${SCHEMA.source})`;
+    badge.title = `${getMainSliders().length} + ${SCHEMA.fields.length} (${SCHEMA.source})${SCHEMA.warning ? ' · ' + SCHEMA.warning : ''}`;
+    if (dot) {
+      dot.className = 'w-2 h-2 rounded-full shrink-0 ' + (SCHEMA.warning ? 'bg-warning' : 'bg-success');
+    }
   } else {
-    badge.textContent = t('top.schema_none');
+    badge.textContent = SCHEMA.error ? t('top.schema_error') : t('top.schema_none');
+    badge.title = SCHEMA.error || '';
+    if (dot) dot.className = 'w-2 h-2 rounded-full bg-error shrink-0';
   }
 }
 
+function setSchemaBtnBusy(isBusy, flashCls = '') {
+  schemaLoading = isBusy;
+  const btn = document.getElementById('btn_refresh_schema');
+  const ic = document.getElementById('schema_btn_icon');
+  const lbl = document.getElementById('schema_btn_lbl');
+  if (btn) {
+    btn.disabled = isBusy;
+    btn.className = 'btn btn-sm border gap-1.5 w-28 justify-center shrink-0 ' + (
+      flashCls || 'btn-ghost border-base-content/20'
+    );
+  }
+  if (ic) ic.classList.toggle('animate-spin', isBusy);
+  if (lbl) lbl.textContent = t(isBusy ? 'top.schema_updating' : 'top.refresh_schema');
+}
+
 async function loadSchema(refresh = false) {
-  const badge = document.getElementById('schema_badge');
-  if (badge) badge.textContent = t(refresh ? 'top.schema_updating' : 'top.schema_loading');
+  setSchemaBtnBusy(true);
+  updateSchemaBadgeText();
+  let flashCls = '';
   try {
     const r = await fetch(refresh ? '/api/schema/refresh' : '/api/schema', { method: refresh ? 'POST' : 'GET' });
     SCHEMA = await r.json();
+
     for (const s of getMainSliders()) {
       if (BASE[s.id] === undefined || BASE[s.id] === '' || BASE[s.id] === null) {
         BASE[s.id] = s.default;
       }
     }
-    updateSchemaBadgeText();
 
     const warns = (SCHEMA.warnings || []).concat(SCHEMA.warning ? [SCHEMA.warning] : []);
     const warnBtn = document.getElementById('btn_schema_warn');
@@ -499,8 +581,36 @@ async function loadSchema(refresh = false) {
       warnCnt.textContent = String(warns.length);
       warnList.innerHTML = warns.map(w => `<li>${esc(w)}</li>`).join('');
     }
+
+    if (SCHEMA.fields && SCHEMA.fields.length) {
+      if (refresh) {
+        if (SCHEMA.warning) {
+          showToast(t('top.schema_toast_err', { err: SCHEMA.warning }), 'warning');
+          flashCls = 'btn-warning btn-soft';
+        } else {
+          const shaShort = SCHEMA.sha ? SCHEMA.sha.slice(0, 7) : 'local';
+          showToast(t('top.schema_toast_ok', { sha: shaShort, n: SCHEMA.fields.length, src: SCHEMA.source }), 'success');
+          flashCls = 'btn-success btn-soft';
+        }
+      }
+    } else if (refresh) {
+      showToast(t('top.schema_toast_err', { err: SCHEMA.error || t('top.schema_none') }), 'error');
+      flashCls = 'btn-error btn-soft';
+    }
   } catch (e) {
-    if (badge) badge.textContent = t('top.schema_error');
+    SCHEMA = { sha: '', source: 'error', fields: [], main_sliders: getMainSliders(), warnings: [], error: String(e) };
+    if (refresh) {
+      showToast(t('top.schema_toast_err', { err: String(e) }), 'error');
+      flashCls = 'btn-error btn-soft';
+    }
+  } finally {
+    setSchemaBtnBusy(false, flashCls);
+    updateSchemaBadgeText();
+    if (flashCls) {
+      setTimeout(() => {
+        if (!schemaLoading) setSchemaBtnBusy(false, '');
+      }, 2200);
+    }
   }
   updateModCount();
   if (typeof renderMainCanvas === 'function') renderMainCanvas();
@@ -508,7 +618,7 @@ async function loadSchema(refresh = false) {
 }
 
 function refreshSchema() {
-  loadSchema(true);
+  if (!schemaLoading) loadSchema(true);
 }
 
 function getActiveBurstPath() {
@@ -592,8 +702,6 @@ async function loadBursts() {
   renderBurstsDropdown();
 }
 
-/* ---------- Native OS File / Folder Picker ---------- */
-
 async function pickBurstNative() {
   try {
     const r = await fetch('/api/pick-path', {
@@ -660,5 +768,8 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey) {
     e.preventDefault();
     toggleExpandedViewer();
+  } else if (e.key.toLowerCase() === 'h' && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+    if (typeof toggleHistogram === 'function') toggleHistogram();
   }
 });

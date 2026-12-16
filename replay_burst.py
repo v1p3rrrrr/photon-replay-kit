@@ -26,7 +26,8 @@ import sys
 import time
 import zipfile
 from pathlib import Path
-
+import threading
+from gui.sysinfo import format_sys_metrics, get_sys_metrics
 import numpy as np
 import tifffile
 from gui.noise_store import lookup_noise_prior
@@ -127,6 +128,8 @@ def parse_args():
                    help="clean folder/file label for the swept parameter")
     p.add_argument("--sweep-values", type=str, default=None,
                    help="comma-separated values to test in sweep mode")
+    p.add_argument("--step-timeout", type=float, default=90.0, metavar="SEC",
+                   help="timeout in seconds per esd4d_burst/post_replay call (0 = no limit, default: 90)")
     return p.parse_args()
 
 
@@ -624,16 +627,106 @@ def read_frame(path, occurrence):
     )
 
 
-def run(cmd, **kw):
+class StepError(RuntimeError):
+    def __init__(self, msg, is_timeout=False, metrics=None):
+        super().__init__(msg)
+        self.is_timeout = is_timeout
+        self.metrics = metrics
+
+
+class _RunResult:
+    def __init__(self, returncode, stdout, stderr):
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+def _kill_proc_tree(proc):
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True, timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        else:
+            proc.kill()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def run(cmd, timeout_s=None, **kw):
     t0 = time.time()
-    proc = subprocess.run([str(c) for c in cmd], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", **kw)
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    proc = subprocess.Popen(
+        [str(c) for c in cmd],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=creation_flags,
+        **kw,
+    )
+    out_chunks, err_chunks = [], []
+
+    def _drain(pipe, buf):
+        try:
+            for chunk in iter(lambda: pipe.read(4096), ""):
+                buf.append(chunk)
+        finally:
+            try:
+                pipe.close()
+            except Exception:
+                pass
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    limit = float(timeout_s) if (timeout_s is not None and float(timeout_s) > 0) else None
+    timed_out = False
+    try:
+        proc.wait(timeout=limit)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_proc_tree(proc)
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            pass
+
+    t_out.join(timeout=2)
+    t_err.join(timeout=2)
     dt = (time.time() - t0) * 1000
+    stdout_txt = "".join(out_chunks)
+    stderr_txt = "".join(err_chunks)
+
+    if timed_out:
+        metrics = get_sys_metrics(force=True)
+        tail = "\n".join(stderr_txt.splitlines()[-20:])
+        if tail:
+            sys.stderr.write(tail + "\n")
+        sys.stderr.write(f"[WARN] Step timed out after {limit:.0f}s ({format_sys_metrics(metrics)})\n")
+        sys.stderr.flush()
+        raise StepError(f"таймаут шага ({limit:.0f} с)", is_timeout=True, metrics=metrics)
+
     if proc.returncode:
-        err_msg = proc.stderr.strip() or proc.stdout.strip()
-        sys.stderr.write(proc.stderr[-4000:])
-        fail(f"command failed ({dt:.0f} ms): {' '.join(str(c) for c in cmd)}\n[STDERR]: {err_msg}")
-    return proc, dt
+        metrics = get_sys_metrics(force=True)
+        err_msg = stderr_txt.strip() or stdout_txt.strip()
+        tail = stderr_txt[-4000:] if stderr_txt else stdout_txt[-4000:]
+        if tail:
+            sys.stderr.write(tail + "\n")
+        sys.stderr.write(f"[WARN] Command exited with code {proc.returncode} ({format_sys_metrics(metrics)})\n")
+        sys.stderr.flush()
+        short_err = err_msg.splitlines()[-1] if err_msg else f"exit code {proc.returncode}"
+        raise StepError(f"ошибка процесса (код {proc.returncode}, {dt:.0f} мс): {short_err}", is_timeout=False, metrics=metrics)
+
+    return _RunResult(proc.returncode, stdout_txt, stderr_txt), dt
 
 
 def rgba_to_png(data, width, height, path, rotation=0, exif_description=None):
@@ -762,7 +855,8 @@ def stage_file(src, dst):
 
 
 def run_esd4d(esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entries,
-              motion_arg, merge_strength, fixed_noise, esd_lines, noise_prior=None):
+              motion_arg, merge_strength, fixed_noise, esd_lines, noise_prior=None,
+              step_timeout=None):
     motion_mode = motion_arg
     for line in esd_lines:
         m = re.match(r"^\s*alignerSelect\s*=\s*(halide|flownet|off)\s*$", line)
@@ -793,7 +887,7 @@ def run_esd4d(esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entri
     if fixed_noise:
         merge_cmd += ["--fixed-noise"]
 
-    proc, merge_ms = run(merge_cmd, cwd=workdir)
+    proc, merge_ms = run(merge_cmd, cwd=workdir, timeout_s=step_timeout)
     noise_line = re.search(r"Noise S=\S+ O=\S+", proc.stdout)
     applied = dict(re.findall(r"(\w+)=(\S+)", noise_line.group(0))) if noise_line else {}
     return merge_ms, applied, noise_line.group(0) if noise_line else "not reported", motion_mode
@@ -801,7 +895,8 @@ def run_esd4d(esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entri
 
 def run_post(post, workdir, cache, w, h, cfa, frames_count, base_s, base_o, denoise_strength,
              white_csv, matrix_csv, tone, rotation, sharpness, saturation, contrast, shadows,
-             post_prefs, mode="sdr", out_name="out.rgba8", sensor_matrix_csv=None):
+             post_prefs, mode="sdr", out_name="out.rgba8", sensor_matrix_csv=None,
+             step_timeout=None):
     denoise_mult = 2.0 ** (denoise_strength or 0.0)
     post_s = (base_s / frames_count) * denoise_mult
     post_o = (base_o / frames_count) * denoise_mult
@@ -829,7 +924,7 @@ def run_post(post, workdir, cache, w, h, cfa, frames_count, base_s, base_o, deno
     for pref in post_prefs:
         post_cmd += ["--pref", pref]
 
-    proc, post_ms = run(post_cmd, cwd=workdir)
+    proc, post_ms = run(post_cmd, cwd=workdir, timeout_s=step_timeout)
     return post_ms, post_s, post_o, proc.stdout.strip()
 
 
@@ -951,6 +1046,8 @@ def main():
     if gainmap_dims:
         print(f"gainmap : {gainmap_dims[0]}x{gainmap_dims[1]} lens shading grid ({source_type})", flush=True)
 
+    step_timeout = args.step_timeout if args.step_timeout and args.step_timeout > 0 else None
+
     # --------------------------------------------------------- SWEEP MODE --
     if args.sweep_target:
         if not args.sweep_key or not args.sweep_values:
@@ -972,11 +1069,14 @@ def main():
         print(f"folder  : {sweep_dir}", flush=True)
 
         if not esd4d_affected:
-            merge_ms, applied, noise_txt, motion_mode = run_esd4d(
-                esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entries,
-                args.motion, args.merge_strength, fixed_noise, esd_base_lines,
-                noise_prior=noise_prior,
-            )
+            try:
+                merge_ms, applied, noise_txt, motion_mode = run_esd4d(
+                    esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entries,
+                    args.motion, args.merge_strength, fixed_noise, esd_base_lines,
+                    noise_prior=noise_prior, step_timeout=step_timeout,
+                )
+            except StepError as exc:
+                fail(str(exc))
             print(f"esd4d   : merged once in {merge_ms:.0f} ms; {noise_txt}", flush=True)
             base_s = float(applied["S"]) if "S" in applied else noise_s
             base_o = float(applied["O"]) if "O" in applied else noise_o
@@ -1016,43 +1116,66 @@ def main():
                     step_tone = None
                 step_prefs = override_kv_list(step_prefs, args.sweep_key, val)
 
-            if esd4d_affected:
-                merge_ms, applied, noise_txt, motion_mode = run_esd4d(
-                    esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entries,
-                    args.motion, step_merge_str, fixed_noise, step_esd_lines,
-                    noise_prior=noise_prior,
+            print(f"[{idx}/{len(values)}] running {sweep_name}={val} ...", flush=True)
+            rgba_tmp = workdir / "out.rgba8"
+            if rgba_tmp.exists():
+                rgba_tmp.unlink()
+
+            try:
+                if esd4d_affected:
+                    merged_tmp = workdir / "merged.f16"
+                    if merged_tmp.exists():
+                        merged_tmp.unlink()
+                    merge_ms, applied, noise_txt, motion_mode = run_esd4d(
+                        esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entries,
+                        args.motion, step_merge_str, fixed_noise, step_esd_lines,
+                        noise_prior=noise_prior, step_timeout=step_timeout,
+                    )
+                    base_s = float(applied["S"]) if "S" in applied else noise_s
+                    base_o = float(applied["O"]) if "O" in applied else noise_o
+
+                post_ms, post_s, post_o, _ = run_post(
+                    post, workdir, cache, w, h, cfa, frames_count, base_s, base_o, step_denoise_str,
+                    white_csv, matrix_csv, step_tone, effective_rot, step_sharp, step_sat,
+                    step_contrast, step_shadows, step_prefs, mode="sdr", out_name="out.rgba8",
+                    sensor_matrix_csv=sensor_matrix_csv, step_timeout=step_timeout,
                 )
-                base_s = float(applied["S"]) if "S" in applied else noise_s
-                base_o = float(applied["O"]) if "O" in applied else noise_o
 
-            post_ms, post_s, post_o, _ = run_post(
-                post, workdir, cache, w, h, cfa, frames_count, base_s, base_o, step_denoise_str,
-                white_csv, matrix_csv, step_tone, effective_rot, step_sharp, step_sat,
-                step_contrast, step_shadows, step_prefs, mode="sdr", out_name="out.rgba8",
-                sensor_matrix_csv=sensor_matrix_csv,
-            )
+                exif_desc = build_exif_description(
+                    frames_count, cfa, motion_mode, step_sharp, step_sat, step_contrast, step_shadows,
+                    step_denoise_str, step_merge_str, fixed_noise, has_gainmap,
+                    base_s, base_o, post_s, post_o, merge_ms, post_ms,
+                    step_esd_lines, step_tone, step_prefs
+                )
 
-            exif_desc = build_exif_description(
-                frames_count, cfa, motion_mode, step_sharp, step_sat, step_contrast, step_shadows,
-                step_denoise_str, step_merge_str, fixed_noise, has_gainmap,
-                base_s, base_o, post_s, post_o, merge_ms, post_ms,
-                step_esd_lines, step_tone, step_prefs
-            )
+                safe_val = re.sub(r'[<>:"/\\|?*\s]+', "_", val)
+                jpg_name = f"{stem}_{sweep_name}={safe_val}.jpg"
+                rgba_to_png(rgba_tmp.read_bytes(), w, h, sweep_dir / jpg_name, rot, exif_desc)
+                print(f"[{idx}/{len(values)}] {sweep_name}={val} -> {jpg_name} "
+                      f"(esd4d {merge_ms:.0f} ms, post {post_ms:.0f} ms)", flush=True)
 
-            safe_val = re.sub(r'[<>:"/\\|?*\s]+', "_", val)
-            jpg_name = f"{stem}_{sweep_name}={safe_val}.jpg"
-            rgba_to_png((workdir / "out.rgba8").read_bytes(), w, h, sweep_dir / jpg_name, rot, exif_desc)
-            print(f"[{idx}/{len(values)}] {sweep_name}={val} -> {jpg_name} "
-                  f"(esd4d {merge_ms:.0f} ms, post {post_ms:.0f} ms)", flush=True)
+                report_items.append({
+                    "value": val,
+                    "file": jpg_name,
+                    "status": "ok",
+                    "merge_ms": round(merge_ms),
+                    "post_ms": round(post_ms),
+                    "exif": exif_desc,
+                })
+            except StepError as exc:
+                print(f"[{idx}/{len(values)}] {sweep_name}={val} -> ERROR: {exc}", flush=True)
+                report_items.append({
+                    "value": val,
+                    "file": None,
+                    "status": "error",
+                    "error": str(exc),
+                    "is_timeout": exc.is_timeout,
+                    "metrics": exc.metrics,
+                })
 
-            report_items.append({
-                "value": val,
-                "file": jpg_name,
-                "merge_ms": round(merge_ms),
-                "post_ms": round(post_ms),
-                "exif": exif_desc,
-            })
-
+        ok_count = sum(1 for it in report_items if it.get("status") == "ok")
+        had_errors = ok_count < len(report_items)
+        had_timeout = any(it.get("is_timeout") for it in report_items)
         (sweep_dir / "sweep_report.json").write_text(
             json.dumps({
                 "target": args.sweep_target,
@@ -1060,21 +1183,28 @@ def main():
                 "name": sweep_name,
                 "stem": stem,
                 "camera": camera_info,
+                "had_errors": had_errors,
+                "had_timeout": had_timeout,
                 "items": report_items,
             }, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
         if not args.keep_intermediate:
             shutil.rmtree(workdir)
-        print(f"sweep   : saved {len(report_items)} images to {sweep_dir}", flush=True)
+        print(f"sweep   : saved {ok_count}/{len(report_items)} images to {sweep_dir}", flush=True)
+        if ok_count == 0:
+            fail("all sweep steps failed")
         return
 
     # -------------------------------------------------------- NORMAL RUN --
-    merge_ms, applied, noise_txt, motion_mode = run_esd4d(
-        esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entries,
-        args.motion, args.merge_strength, fixed_noise, esd_base_lines,
-        noise_prior=noise_prior,
-    )
+    try:
+        merge_ms, applied, noise_txt, motion_mode = run_esd4d(
+            esd, workdir, cache, w, h, cfa, ref, noise_s, noise_o, frame_entries,
+            args.motion, args.merge_strength, fixed_noise, esd_base_lines,
+            noise_prior=noise_prior, step_timeout=step_timeout,
+        )
+    except StepError as exc:
+        fail(str(exc))
     print(f"esd4d   : merged in {merge_ms:.0f} ms; applied noise {noise_txt}", flush=True)
 
     merged = np.fromfile(workdir / "merged.f16", dtype="<f2")
@@ -1086,12 +1216,15 @@ def main():
     base_s = float(applied["S"]) if "S" in applied else noise_s
     base_o = float(applied["O"]) if "O" in applied else noise_o
 
-    post_ms, post_s, post_o, post_out = run_post(
-        post, workdir, cache, w, h, cfa, frames_count, base_s, base_o, args.denoise_strength,
-        white_csv, matrix_csv, args.tone, effective_rot, args.sharpness, args.saturation,
-        args.contrast, args.shadows, args.pref, mode="sdr", out_name="out.rgba8",
-        sensor_matrix_csv=sensor_matrix_csv,
-    )
+    try:
+        post_ms, post_s, post_o, post_out = run_post(
+            post, workdir, cache, w, h, cfa, frames_count, base_s, base_o, args.denoise_strength,
+            white_csv, matrix_csv, args.tone, effective_rot, args.sharpness, args.saturation,
+            args.contrast, args.shadows, args.pref, mode="sdr", out_name="out.rgba8",
+            sensor_matrix_csv=sensor_matrix_csv, step_timeout=step_timeout,
+        )
+    except StepError as exc:
+        fail(str(exc))
     print(f"post    : {post_out}", flush=True)
 
     exif_desc = build_exif_description(
@@ -1112,12 +1245,15 @@ def main():
     rgba_to_png((workdir / "out.rgba8").read_bytes(), w, h, jpg_path, rot, exif_desc)
 
     if args.gainmap:
-        run_post(
-            post, workdir, cache, w, h, cfa, frames_count, base_s, base_o, args.denoise_strength,
-            white_csv, matrix_csv, args.tone, effective_rot, args.sharpness, args.saturation,
-            args.contrast, args.shadows, args.pref, mode="gainmap", out_name="gain.rgba8",
-            sensor_matrix_csv=sensor_matrix_csv,
-        )
+        try:
+            run_post(
+                post, workdir, cache, w, h, cfa, frames_count, base_s, base_o, args.denoise_strength,
+                white_csv, matrix_csv, args.tone, effective_rot, args.sharpness, args.saturation,
+                args.contrast, args.shadows, args.pref, mode="gainmap", out_name="gain.rgba8",
+                sensor_matrix_csv=sensor_matrix_csv, step_timeout=step_timeout,
+            )
+        except StepError as exc:
+            fail(str(exc))
         rgba_to_png((workdir / "gain.rgba8").read_bytes(), w, h, args.out / f"{stem}_gain.png", rot)
 
     summary = dict(frames=frames_count, width=w, height=h, cfa=CFA_NAMES[cfa], motion=motion_mode,

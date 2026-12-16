@@ -1,4 +1,4 @@
-"""Burst scanning (.craw, .zip, DNG folders), paired JPG lookup, CLI execution, session history, and reports."""
+"""Burst scanning (.craw, .zip, DNG folders), paired JPG lookup, CLI execution, process stop, and history."""
 from datetime import datetime
 import json
 import os
@@ -7,15 +7,17 @@ import platform
 import re
 import shlex
 import shutil
+import signal
+import string
 import subprocess
 import sys
 import threading
 import time
-import string
 import zipfile
 
 from . import KIT, UserError
 from .schema import default_main_sliders, get_schema
+from .sysinfo import get_sys_metrics
 
 MAX_HISTORY_ITEMS = 25
 
@@ -24,6 +26,8 @@ state = {
     "out": None, "stem": None, "sweep_rel": None,
     "burst_path": None, "ref_jpg": None,
     "started": None, "finished": None,
+    "active_proc": None, "stop_requested": False, "stopped": False,
+    "hardware_warn": False,
 }
 lock = threading.Lock()
 run_history = []
@@ -37,7 +41,6 @@ def _jpg_candidates_map(directory):
         for entry in directory.iterdir():
             if entry.is_file() and entry.suffix.lower() in (".jpg", ".jpeg"):
                 key = entry.stem.lower()
-                # Prefer exact .jpg over .jpeg if both exist
                 if key not in mapping or entry.suffix.lower() == ".jpg":
                     mapping[key] = entry
     except OSError:
@@ -78,33 +81,31 @@ def resolve_burst_target(burst_str):
 
 
 def find_paired_jpg(burst_str_or_path, cached_map=None):
-    """Locate paired <stem>.jpg / <stem>.jpeg next to .craw/.zip or DNG folder."""
+    """Locate paired <stem>.jpg / <stem>.jpeg next to .craw/.zip or DNG folder, handling _burst suffix."""
     target = Path(burst_str_or_path) if isinstance(burst_str_or_path, Path) else resolve_burst_target(burst_str_or_path)
     if target is None or not target.exists():
         return None
 
-    if target.is_file():
-        stem = re.sub(r"\.(zip|craw)$", "", target.name, flags=re.I)
-        parent = target.parent
-        for ext in (".jpg", ".JPG", ".jpeg", ".JPEG"):
-            cand = parent / f"{stem}{ext}"
-            if cand.is_file():
-                return cand.resolve()
-        if cached_map is None:
-            cached_map = _jpg_candidates_map(parent)
-        found = cached_map.get(stem.lower())
-        return found.resolve() if found else None
+    raw_stem = re.sub(r"\.(zip|craw)$", "", target.name, flags=re.I) if target.is_file() else target.name
+    # Handle phone naming: archive is IMG_..._burst.zip while camera JPG is IMG_....jpg
+    clean_stem = re.sub(r"([_-]burst|[_-]stack|[_-]raw|[_-]dng)$", "", raw_stem, flags=re.I)
+    candidate_stems = [raw_stem]
+    if clean_stem.lower() != raw_stem.lower():
+        candidate_stems.append(clean_stem)
+    else:
+        candidate_stems.append(f"{raw_stem}_burst")
 
-    # Unpacked DNG folder: check both next to folder and inside folder
-    stem = target.name
-    for parent in (target.parent, target):
-        for ext in (".jpg", ".JPG", ".jpeg", ".JPEG"):
-            cand = parent / f"{stem}{ext}"
-            if cand.is_file():
-                return cand.resolve()
-        fmap = _jpg_candidates_map(parent)
-        if stem.lower() in fmap:
-            return fmap[stem.lower()].resolve()
+    parents = [target.parent] if target.is_file() else [target.parent, target]
+    for parent in parents:
+        fmap = cached_map if (cached_map is not None and parent == target.parent) else _jpg_candidates_map(parent)
+        for s in candidate_stems:
+            for ext in (".jpg", ".JPG", ".jpeg", ".JPEG"):
+                cand = parent / f"{s}{ext}"
+                if cand.is_file():
+                    return cand.resolve()
+            found = fmap.get(s.lower())
+            if found:
+                return found.resolve()
     return None
 
 
@@ -115,7 +116,7 @@ def build_argv(form):
         if default_dir.exists():
             burst = str(default_dir)
         else:
-            raise UserError("burst не выбран: укажите путь или положите кадры в папку burst/")
+            raise UserError("burst не выбран: выберите файл или положите кадры в папку burst/")
     burst = os.path.expanduser(burst)
     burst_p = Path(burst)
     if not burst_p.exists():
@@ -131,6 +132,16 @@ def build_argv(form):
         val = (val or "").strip()
         if val:
             argv += [flag, val]
+
+    raw_timeout = form.get("step_timeout")
+    if raw_timeout is not None and str(raw_timeout).strip() != "":
+        try:
+            t_val = float(raw_timeout)
+            if t_val < 0:
+                raise ValueError
+        except ValueError:
+            raise UserError("--step-timeout: ожидалось число >= 0")
+        argv += ["--step-timeout", f"{t_val:g}"]
 
     sweep = form.get("sweep")
     sweep_key = sweep.get("key") if isinstance(sweep, dict) else None
@@ -257,12 +268,7 @@ def read_jpg_exif(out_dir, stem, report_data=None):
 
 
 def _summarize_changes(form):
-    """Short human-readable tags describing non-default parameters of a run."""
     tags = []
-    motion = (form.get("motion") or "halide").strip()
-    if motion and motion != "halide":
-        tags.append(f"motion={motion}")
-
     schema = get_schema(force_refresh=False)
     for spec in (schema.get("main_sliders") or default_main_sliders()):
         raw = form.get(spec["id"])
@@ -287,7 +293,6 @@ def _summarize_changes(form):
 
 
 def _record_run_success(form, out_dir, stem, elapsed_s, burst_target):
-    """Snapshot <stem>_replay.jpg into <out>/_history/ so subsequent runs stay comparable."""
     src_jpg = Path(out_dir) / f"{stem}_replay.jpg"
     if not src_jpg.is_file():
         return
@@ -352,7 +357,6 @@ def clear_history():
 
 
 def open_folder(raw_path):
-    """Safely open an output or sweep directory in the OS file manager."""
     if not raw_path:
         raise UserError("путь к папке не указан")
     target = Path(raw_path).resolve()
@@ -389,8 +393,8 @@ def open_folder(raw_path):
 
     return {"ok": True, "path": str(target)}
 
+
 def pick_native_path(kind="burst", initial_path=""):
-    """Open the native OS file/folder picker dialog cleanly in a helper process."""
     kind = "dir" if kind == "dir" else "burst"
     init_dir = KIT / "burst" if (KIT / "burst").is_dir() else KIT
     if initial_path:
@@ -405,7 +409,7 @@ def pick_native_path(kind="burst", initial_path=""):
             init_dir = cand.parent
 
     helper = r"""
-import os, sys, tkinter as tk
+import sys, tkinter as tk
 from tkinter import filedialog
 from pathlib import Path
 
@@ -419,10 +423,10 @@ except Exception:
 root.update()
 
 if kind == "dir":
-    res = filedialog.askdirectory(title="Выберите папку", initialdir=init_dir, parent=root)
+    res = filedialog.askdirectory(title="Select folder", initialdir=init_dir, parent=root)
 else:
     res = filedialog.askopenfilename(
-        title="Выберите бёрст (.craw, .zip или .dng внутри папки)",
+        title="Select burst (.craw, .zip or .dng inside folder)",
         initialdir=init_dir,
         filetypes=[
             ("PhotonCamera Bursts", "*.craw *.zip *.dng"),
@@ -466,6 +470,7 @@ print(res or "", end="")
         "ref_jpg_name": ref_jpg.name if ref_jpg else None,
     }
 
+
 def scan_roots():
     roots = [
         ("папка burst", KIT / "burst"),
@@ -490,7 +495,6 @@ def find_bursts():
             continue
         jpg_map = _jpg_candidates_map(root)
 
-        # 1. CRAW burst archives
         try:
             craws = sorted(root.glob("*.craw"), key=lambda p: p.stat().st_mtime, reverse=True)
         except OSError:
@@ -512,7 +516,6 @@ def find_bursts():
             except OSError:
                 continue
 
-        # 2. ZIP burst archives
         try:
             zips = sorted(root.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
         except OSError:
@@ -535,7 +538,6 @@ def find_bursts():
             except (OSError, zipfile.BadZipFile, KeyError):
                 continue
 
-        # 3. Unpacked DNG folders
         candidates = [root] + [d for d in root.iterdir() if d.is_dir() and not d.name.endswith("_work")]
         for folder in candidates:
             if folder in seen:
@@ -567,26 +569,56 @@ def start_run(form):
             burst_path=str(burst_target),
             ref_jpg=str(ref_jpg) if ref_jpg else None,
             started=t_start, finished=None,
+            active_proc=None, stop_requested=False, stopped=False,
+            hardware_warn=False,
         )
         try:
             env = os.environ.copy()
             env["PYTHONIOENCODING"] = "utf-8"
-            proc = subprocess.Popen(
-                argv, cwd=KIT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            popen_kw = dict(
+                cwd=KIT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", env=env, bufsize=1,
             )
+            if os.name == "nt":
+                popen_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            else:
+                popen_kw["start_new_session"] = True
+
+            proc = subprocess.Popen(argv, **popen_kw)
+            state["active_proc"] = proc
+
             for line in proc.stdout:
                 state["log"].append(line)
                 if len(state["log"]) > 4000:
                     state["log"] = state["log"][-2000:]
+
             code = proc.wait()
-            if code == 0 and not sweep_rel:
-                _record_run_success(form, out_dir, stem, int(time.time() - t_start), burst_target)
-            state["code"] = code
+            stopped = bool(state.get("stop_requested"))
+            state["stopped"] = stopped
+            if stopped:
+                state["code"] = -1
+            else:
+                if code == 0 and not sweep_rel:
+                    _record_run_success(form, out_dir, stem, int(time.time() - t_start), burst_target)
+                # Detect timeout or Vulkan binary failure for telemetry highlight
+                hw_warn = (code != 0)
+                if sweep_rel and out_dir:
+                    rep = Path(out_dir) / sweep_rel / "sweep_report.json"
+                    if rep.is_file():
+                        try:
+                            rj = json.loads(rep.read_text(encoding="utf-8"))
+                            if rj.get("had_errors") or rj.get("had_timeout"):
+                                hw_warn = True
+                        except Exception:
+                            pass
+                state["hardware_warn"] = hw_warn
+                state["code"] = code
         except Exception as exc:
             state["log"].append(f"\n[gui] {exc}\n")
             state["code"] = 1
+            state["hardware_warn"] = True
         finally:
+            state["active_proc"] = None
             state["finished"] = time.time()
             state["running"] = False
 
@@ -594,12 +626,45 @@ def start_run(form):
     return shlex.join(argv)
 
 
+def stop_run():
+    with lock:
+        proc = state.get("active_proc")
+        running = state.get("running")
+        if not running or proc is None:
+            return {"ok": False, "error": "активный запуск не найден"}
+        state["stop_requested"] = True
+        state["log"].append("\n[gui] остановка процесса пользователем...\n")
+
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True, timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        else:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    return {"ok": True}
+
+
 def status_payload():
     started, finished = state.get("started"), state.get("finished")
     elapsed = int((finished or time.time()) - started) if started else 0
     files, exif_text, sweep_data, camera_info = [], "", None, None
+    log_str = "".join(state["log"])
 
-    if state.get("code") == 0 and state.get("out"):
+    progress = None
+    if state.get("running") and state.get("sweep_rel"):
+        matches = re.findall(r"\[(\d+/\d+)\]\s+running\s+", log_str)
+        if matches:
+            progress = matches[-1]
+
+    if not state.get("running") and not state.get("stopped") and state.get("out"):
         sweep_rel = state.get("sweep_rel")
         if sweep_rel:
             report_p = Path(state["out"]) / sweep_rel / "sweep_report.json"
@@ -607,13 +672,14 @@ def status_payload():
                 try:
                     raw = json.loads(report_p.read_text(encoding="utf-8"))
                     for it in raw.get("items") or []:
-                        it["rel_path"] = f"{sweep_rel}/{it['file']}"
+                        if it.get("file"):
+                            it["rel_path"] = f"{sweep_rel}/{it['file']}"
                     raw["folder"] = str(Path(state["out"]) / sweep_rel)
                     camera_info = raw.get("camera")
                     sweep_data = raw
                 except Exception:
                     pass
-        else:
+        elif state.get("code") == 0:
             files = result_files(state["out"], state["stem"])
             report_data = read_report_data(state["out"], state["stem"])
             camera_info = report_data.get("camera")
@@ -622,9 +688,12 @@ def status_payload():
     ref_jpg_path = state.get("ref_jpg")
     return {
         "running": state["running"],
+        "stopped": bool(state.get("stopped")),
         "code": state["code"],
         "elapsed_s": elapsed,
-        "log": "".join(state["log"]),
+        "progress": progress,
+        "hardware_warn": bool(state.get("hardware_warn")),
+        "log": log_str,
         "files": files,
         "out_dir": state.get("out"),
         "stem": state.get("stem"),
@@ -635,4 +704,5 @@ def status_payload():
         "camera": camera_info,
         "cmd": state["cmd"],
         "history": get_history(),
+        "sys": get_sys_metrics(),
     }

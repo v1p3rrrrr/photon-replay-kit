@@ -1,104 +1,110 @@
 <!doctype html>
 <html lang="ru" data-theme="studio">
+
 <head>
   <meta charset="utf-8">
   <title>PhotonCamera Replay Studio</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="stylesheet" href="/static/app.css">
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' fill='%233b82f6'/%3E%3C/svg%3E">
+  <link rel="icon" type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' fill='%233b82f6'/%3E%3C/svg%3E">
 </head>
+
 <body class="bg-base-300 text-base-content h-screen flex flex-col overflow-hidden select-none text-sm">
 
   <!-- SINGLE CALM HEADER (56px) -->
-  <header class="h-14 shrink-0 bg-base-200 border-b border-base-content/15 px-3 flex items-center justify-between gap-3 z-30">
+  <header
+    class="h-14 shrink-0 bg-base-200 border-b border-base-content/15 px-3 flex items-center justify-between gap-3 z-30">
     <!-- Left: Burst + Browse + Run + Status -->
     <div class="flex items-center gap-2.5 min-w-0">
       <div class="flex items-center gap-2 shrink-0 pr-1">
         <span class="w-2.5 h-2.5 rounded-full bg-primary"></span>
-        <span class="font-semibold text-base tracking-tight hidden lg:inline" data-i18n="app.title">Photon Replay</span>
+        <span class="font-semibold text-base tracking-tight hidden lg:inline" data-i18n="app.title"></span>
       </div>
 
       <div class="join shrink min-w-0">
         <select id="top_burst_pick"
-                class="select select-sm join-item bg-base-100 border-base-content/20 w-56 xl:w-72 truncate text-sm"
-                onchange="onBurstPickChange(this.value)" data-i18n-title="top.burst_pick_title"></select>
+          class="select select-sm join-item bg-base-100 border-base-content/20 w-56 xl:w-72 truncate text-sm"
+          onchange="onBurstPickChange(this.value)" data-i18n-title="top.burst_pick_title"></select>
         <button id="btn_browse_burst" type="button"
-                class="btn btn-sm join-item bg-base-100 border-base-content/20 gap-1.5"
-                onclick="pickBurstNative()" data-i18n-title="top.choose_file_tip">
+          class="btn btn-sm join-item bg-base-100 border-base-content/20 gap-1.5" onclick="pickBurstNative()"
+          data-i18n-title="top.choose_file_tip">
           <span data-icon="folderOpen"></span>
-          <span data-i18n="top.choose_file">Выбрать…</span>
+          <span data-i18n="top.choose_file"></span>
         </button>
       </div>
 
-      <button id="run" type="button" class="btn btn-primary btn-sm gap-1.5 font-semibold px-4 shrink-0" onclick="runPipeline()">
-        <span data-icon="play"></span>
-        <span data-i18n="top.run">Прогнать</span>
+      <button id="run" type="button" class="btn btn-primary btn-sm gap-1.5 font-semibold w-36 justify-center shrink-0"
+        onclick="onRunStopClick()">
+        <span id="run_icon" data-icon="play"></span>
+        <span id="run_lbl" data-i18n="top.run"></span>
       </button>
 
-      <div id="status" class="badge badge-sm badge-ghost studio-mono min-w-[132px] justify-center truncate text-sm" data-i18n="status.ready">
-        Готов
-      </div>
+      <div id="status" class="badge badge-sm badge-ghost studio-mono min-w-[132px] justify-center truncate text-sm"
+        data-i18n="status.ready"></div>
 
       <button id="paired_jpg_pill" type="button"
-              class="btn btn-sm btn-ghost border border-base-content/15 shrink-0 hidden 2xl:inline-flex"
-              onclick="onPairedJpgPillClick()">
-        <span id="paired_jpg_text" class="text-sm text-base-content/75">Нет парного JPG</span>
+        class="btn btn-sm btn-ghost border border-base-content/15 shrink-0 hidden 2xl:inline-flex"
+        onclick="onPairedJpgPillClick()">
+        <span id="paired_jpg_text" class="text-sm text-base-content/75" data-i18n="top.paired_jpg_none"></span>
       </button>
 
-      <span id="save_ind" class="text-sm text-success font-medium opacity-0 transition-opacity duration-200 hidden 2xl:inline-block" data-i18n="top.saved">
-        Сохранено
-      </span>
+      <span id="save_ind"
+        class="text-sm text-success font-medium opacity-0 transition-opacity duration-200 hidden 2xl:inline-block"
+        data-i18n="top.saved"></span>
     </div>
 
     <!-- Right: Presets, Backup Modal, Schema, Reset, Lang, Dock -->
     <div class="flex items-center gap-2 shrink-0">
       <div class="join hidden md:inline-flex">
-        <select id="preset_select" class="select select-sm join-item bg-base-100 border-base-content/20 w-40 text-sm"></select>
+        <select id="preset_select"
+          class="select select-sm join-item bg-base-100 border-base-content/20 w-40 text-sm"></select>
         <button type="button" class="btn btn-sm join-item bg-base-100 border-base-content/20"
-                onclick="applySelectedPreset()" data-i18n="sub.preset_load">Загрузить</button>
+          onclick="applySelectedPreset()" data-i18n="sub.preset_load"></button>
         <button type="button" class="btn btn-sm join-item bg-base-100 border-base-content/20"
-                onclick="openPresetSaveModal()" data-i18n="sub.preset_save">Сохранить…</button>
+          onclick="openPresetSaveModal()" data-i18n="sub.preset_save"></button>
         <button type="button" class="btn btn-sm join-item bg-base-100 border-base-content/20 hover:text-error"
-                onclick="deleteSelectedPreset()" data-i18n-title="sub.preset_delete_tip">
+          onclick="deleteSelectedPreset()" data-i18n-title="sub.preset_delete_tip">
           <span data-icon="trash"></span>
         </button>
       </div>
 
       <button type="button" class="btn btn-sm btn-ghost border border-base-content/20 gap-1.5"
-              onclick="openPhoneBackupModal()" data-i18n-title="top.backup_tip">
+        onclick="openPhoneBackupModal()" data-i18n-title="top.backup_tip">
         <span data-icon="download"></span>
-        <span data-i18n="top.backup_btn">Бэкап</span>
+        <span data-i18n="top.backup_btn"></span>
       </button>
 
       <button id="btn_schema_warn" type="button" class="btn btn-sm btn-warning btn-soft gap-1 hidden"
-              onclick="document.getElementById('modal_warnings').showModal()" data-i18n-title="top.warnings_title">
+        onclick="document.getElementById('modal_warnings').showModal()" data-i18n-title="top.warnings_title">
         <span data-icon="alert"></span>
         <span id="warn_count">0</span>
       </button>
 
-      <button type="button" class="btn btn-sm btn-ghost border border-base-content/20 gap-1.5"
-              onclick="refreshSchema()" data-i18n-title="top.refresh_schema_title">
-        <span data-icon="refresh"></span>
-        <span class="hidden xl:inline" data-i18n="top.refresh_schema">Схема</span>
+      <button id="btn_refresh_schema" type="button"
+        class="btn btn-sm btn-ghost border border-base-content/20 gap-1.5 w-28 justify-center shrink-0"
+        onclick="refreshSchema()" data-i18n-title="top.refresh_schema_title">
+        <span id="schema_btn_icon" data-icon="refresh"></span>
+        <span id="schema_btn_lbl" data-i18n="top.refresh_schema"></span>
       </button>
 
-      <button type="button" class="btn btn-sm btn-ghost border border-base-content/20 hover:border-error/60 hover:text-error gap-1.5"
-              onclick="resetAllTunables()" data-i18n-title="top.reset_title">
+      <button type="button"
+        class="btn btn-sm btn-ghost border border-base-content/20 hover:border-error/60 hover:text-error gap-1.5"
+        onclick="resetAllTunables()" data-i18n-title="top.reset_title">
         <span data-icon="rotateCcw"></span>
-        <span class="hidden xl:inline" data-i18n="top.reset">Сброс</span>
+        <span class="hidden xl:inline" data-i18n="top.reset"></span>
       </button>
 
       <select id="lang_select" class="select select-sm bg-base-100 border-base-content/20 w-16 text-sm font-medium"
-              onchange="setLang(this.value)" title="Language / Язык">
+        onchange="setLang(this.value)">
         <option value="ru">RU</option>
         <option value="en">EN</option>
       </select>
 
-      <button id="btn_toggle_dock" type="button"
-              class="btn btn-sm btn-ghost border border-base-content/20 gap-1.5"
-              onclick="toggleRightDock()">
+      <button id="btn_toggle_dock" type="button" class="btn btn-sm btn-ghost border border-base-content/20 gap-1.5"
+        onclick="toggleRightDock()">
         <span id="dock_toggle_icon" data-icon="panelRightClose"></span>
-        <span id="dock_toggle_lbl" class="hidden xl:inline" data-i18n="top.dock_hide">Скрыть превью</span>
+        <span id="dock_toggle_lbl" class="hidden xl:inline" data-i18n="top.dock_hide"></span>
       </button>
     </div>
   </header>
@@ -111,26 +117,42 @@
       <div class="p-3 space-y-2.5 border-b border-base-content/15 shrink-0">
         <div class="relative flex items-center">
           <span class="absolute left-2.5 text-base-content/60 pointer-events-none" data-icon="search"></span>
-          <input id="search" type="text" data-i18n-ph="tun.search_ph" placeholder="Поиск по названию, ключу… ( / )"
-                 class="input input-sm w-full bg-base-100 border-base-content/20 pl-9 pr-8 text-sm"
-                 oninput="onSearchInput()">
+          <input id="search" type="text" data-i18n-ph="tun.search_ph"
+            class="input input-sm w-full bg-base-100 border-base-content/20 pl-9 pr-8 text-sm"
+            oninput="onSearchInput()">
           <button id="search_clear" type="button" class="btn btn-ghost btn-sm px-1.5 absolute right-0.5 hidden"
-                  onclick="clearSearch()" data-i18n-title="tun.clear_search">
+            onclick="clearSearch()" data-i18n-title="tun.clear_search">
             <span data-icon="x"></span>
           </button>
         </div>
 
         <div class="join w-full grid grid-cols-3">
-          <button id="st_all" type="button" class="btn btn-sm join-item btn-primary" onclick="setStageFilter('all')" data-i18n="tun.stage_all">Все</button>
-          <button id="st_esd4d" type="button" class="btn btn-sm join-item btn-ghost border border-base-content/20" onclick="setStageFilter('esd4d')">ESD4D</button>
-          <button id="st_post" type="button" class="btn btn-sm join-item btn-ghost border border-base-content/20" onclick="setStageFilter('post')">POST</button>
+          <button id="st_all" type="button" class="btn btn-sm join-item btn-primary" onclick="setStageFilter('all')"
+            data-i18n="tun.stage_all"></button>
+          <button id="st_esd4d" type="button" class="btn btn-sm join-item btn-ghost border border-base-content/20"
+            onclick="setStageFilter('esd4d')">ESD4D</button>
+          <button id="st_post" type="button" class="btn btn-sm join-item btn-ghost border border-base-content/20"
+            onclick="setStageFilter('post')">POST</button>
         </div>
       </div>
 
       <nav id="nav_list" class="flex-1 min-h-0 overflow-y-auto p-2 space-y-1"></nav>
 
-      <div class="px-3 py-2 border-t border-base-content/15 text-sm text-base-content/70 studio-mono shrink-0 truncate">
-        <span id="schema_badge" data-i18n="top.schema_loading">Схема…</span>
+      <!-- Telemetry (CPU / RAM / VRAM) + Schema Status -->
+      <div id="sys_metrics_box"
+        class="px-3 py-2 border-t border-base-content/15 text-sm studio-mono tabular-nums space-y-0.5 shrink-0 text-base-content/85 transition-colors">
+        <div class="flex items-center justify-between gap-2">
+          <span id="sys_cpu_ram">CPU — · RAM —</span>
+        </div>
+        <div id="sys_vram_row" class="hidden items-center justify-between gap-2">
+          <span id="sys_vram">VRAM —</span>
+        </div>
+      </div>
+
+      <div
+        class="px-3 py-2 border-t border-base-content/15 text-sm text-base-content/75 studio-mono shrink-0 flex items-center gap-2">
+        <span id="schema_dot" class="w-2 h-2 rounded-full bg-base-content/40 shrink-0"></span>
+        <span id="schema_badge" class="truncate" data-i18n="top.schema_loading"></span>
       </div>
     </aside>
 
@@ -141,24 +163,34 @@
       </div>
 
       <!-- Docked Sweep Panel -->
-      <div id="sweep_panel" class="shrink-0 max-h-[42%] overflow-y-auto border-t border-primary/50 bg-base-100 px-4 py-3 hidden select-text">
-        <div class="w-full">
+      <div id="sweep_panel"
+        class="shrink-0 max-h-[48%] overflow-y-auto border-t border-primary/50 bg-base-100 px-4 py-3 hidden select-text">
+        <div class="w-full space-y-2.5">
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
               <div class="text-base font-semibold text-accent truncate" id="sweep_title"></div>
               <div id="sweep_meta" class="flex items-center gap-2 mt-0.5 text-sm text-base-content/80"></div>
             </div>
-            <button type="button" class="btn btn-sm btn-ghost px-2" onclick="clearSweep()" data-i18n-title="sweep.close">
+            <button type="button" class="btn btn-sm btn-ghost px-2" onclick="clearSweep()"
+              data-i18n-title="sweep.close">
               <span data-icon="x"></span>
             </button>
           </div>
 
-          <div id="sweep_controls" class="grid grid-cols-2 gap-3 mt-2.5"></div>
-          <div id="sweep_preview" class="mt-2.5 p-2 rounded bg-base-300 border border-base-content/15 studio-mono text-sm text-base-content/90 break-words"></div>
-          <div class="mt-2.5 flex justify-end">
-            <button id="run_sweep" type="button" class="btn btn-sm btn-secondary font-semibold gap-1.5" onclick="runSweep()">
+          <div id="sweep_controls" class="space-y-2"></div>
+
+          <div>
+            <label class="text-sm text-base-content/80 block mb-1" data-i18n="sweep.values_label"></label>
+            <input id="sweep_values_input" type="text"
+              class="input input-sm w-full bg-base-200 border-base-content/20 studio-mono text-sm"
+              oninput="onSweepValuesManualInput(this.value)">
+          </div>
+
+          <div class="flex justify-end">
+            <button id="run_sweep" type="button" class="btn btn-sm btn-secondary font-semibold gap-1.5"
+              onclick="runSweep()">
               <span data-icon="flask"></span>
-              <span id="run_sweep_lbl">Запустить автотест</span>
+              <span id="run_sweep_lbl"></span>
             </button>
           </div>
         </div>
@@ -168,34 +200,40 @@
     <!-- ZONE 3: RIGHT PREVIEW DOCK + CAMERA/FILES BAR + FIXED INSPECTOR -->
     <section id="pane_dock" class="flex flex-col min-w-0 min-h-0 bg-base-300">
       <!-- Dock Mode Header (Fixed 44px) -->
-      <div id="dock_mode_header" class="h-11 shrink-0 px-3 bg-base-200 border-b border-base-content/15 flex items-center justify-between gap-2">
+      <div id="dock_mode_header"
+        class="h-11 shrink-0 px-3 bg-base-200 border-b border-base-content/15 flex items-center justify-between gap-2">
         <div role="tablist" class="tabs tabs-box tabs-sm bg-base-300 p-0.5 shrink-0">
-          <button id="vtab_single" type="button" role="tab" class="tab tab-active text-sm" onclick="setViewMode('single')" data-i18n="dock.tab_single">Результат</button>
-          <button id="vtab_compare" type="button" role="tab" class="tab text-sm gap-1.5" onclick="setViewMode('compare')">
-            <span data-i18n="dock.tab_compare">Сравнение</span>
+          <button id="vtab_single" type="button" role="tab" class="tab tab-active text-sm"
+            onclick="setViewMode('single')" data-i18n="dock.tab_single"></button>
+          <button id="vtab_compare" type="button" role="tab" class="tab text-sm gap-1.5"
+            onclick="setViewMode('compare')">
+            <span data-i18n="dock.tab_compare"></span>
             <span id="compare_count_badge" class="badge badge-sm badge-primary">0</span>
           </button>
           <button id="vtab_sweep" type="button" role="tab" class="tab text-sm gap-1.5" onclick="setViewMode('sweep')">
-            <span data-i18n="dock.tab_sweep">Автотест</span>
+            <span data-i18n="dock.tab_sweep"></span>
             <span id="sweep_count_badge" class="badge badge-sm badge-ghost">0</span>
           </button>
-          <button id="vtab_history" type="button" role="tab" class="tab text-sm gap-1.5" onclick="setViewMode('history')">
-            <span data-i18n="dock.tab_history">История</span>
+          <button id="vtab_history" type="button" role="tab" class="tab text-sm gap-1.5"
+            onclick="setViewMode('history')">
+            <span data-i18n="dock.tab_history"></span>
             <span id="history_count_badge" class="badge badge-sm badge-ghost">0</span>
           </button>
         </div>
 
-        <button id="btn_expand_viewer" type="button" class="btn btn-sm btn-ghost border border-base-content/20 gap-1.5 shrink-0"
-                onclick="toggleExpandedViewer()" title="F">
+        <button id="btn_expand_viewer" type="button"
+          class="btn btn-sm btn-ghost border border-base-content/20 gap-1.5 shrink-0" onclick="toggleExpandedViewer()"
+          title="F">
           <span id="expand_viewer_icon" data-icon="maximize"></span>
-          <span id="expand_viewer_lbl" class="hidden sm:inline" data-i18n="dock.expand">На весь экран</span>
+          <span id="expand_viewer_lbl" class="hidden sm:inline" data-i18n="dock.expand"></span>
         </button>
       </div>
 
       <!-- Full Camera Info + Compact File Downloads & Path/Folder Actions -->
-      <div id="camera_banner" class="shrink-0 px-3 py-2 bg-base-100/85 border-b border-base-content/15 flex flex-wrap items-center justify-between gap-2 min-h-[42px] select-text">
+      <div id="camera_banner"
+        class="shrink-0 px-3 py-2 bg-base-100/85 border-b border-base-content/15 flex flex-wrap items-center justify-between gap-2 min-h-[42px] select-text">
         <div id="camera_info_detail" class="flex flex-wrap items-center gap-2 text-sm text-base-content/75">
-          <span data-i18n="dock.cam_idle">Нет данных камеры — запустите прогон</span>
+          <span data-i18n="dock.cam_idle"></span>
         </div>
         <div id="files_links_box" class="flex flex-wrap items-center gap-1.5 shrink-0"></div>
       </div>
@@ -205,75 +243,105 @@
 
         <!-- VIEW 1: SINGLE RESULT -->
         <div id="view_single" class="absolute inset-0 flex flex-col min-h-0">
-          <div class="h-11 shrink-0 px-3 bg-base-100/95 border-b border-base-content/15 flex items-center justify-between gap-3">
+          <div
+            class="h-11 shrink-0 px-3 bg-base-100/95 border-b border-base-content/15 flex items-center justify-between gap-3">
             <div class="flex items-center gap-1.5 shrink-0">
-              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20" onclick="singleZoomFit()" data-i18n="single.fit">Вписать</button>
-              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20" onclick="singleZoomActual(1)">100%</button>
-              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20" onclick="singleZoomActual(2)">200%</button>
+              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20" onclick="singleZoomFit()"
+                data-i18n="single.fit"></button>
+              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20"
+                onclick="singleZoomActual(1)">100%</button>
+              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20"
+                onclick="singleZoomActual(2)">200%</button>
               <span id="single_zoom_lbl" class="studio-mono text-sm text-base-content/80 ml-1">Fit</span>
+              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20 gap-1.5 ml-1"
+                onclick="takeSingleSnapshot()" data-i18n-title="snap.single_tip">
+                <span data-icon="camera"></span>
+                <span data-i18n="snap.btn"></span>
+              </button>
+              <button type="button" class="btn btn-sm btn-hist-toggle border border-base-content/20 gap-1.5 ml-1"
+                onclick="toggleHistogram()" data-i18n-title="dock.histogram_tip">
+                <span data-icon="chartBar"></span>
+                <span data-i18n="dock.histogram"></span>
+              </button>
             </div>
 
             <div class="fs-only fs-cam-slot items-center gap-2 min-w-0 truncate text-sm text-base-content/85"></div>
 
             <div class="flex items-center gap-1.5 shrink-0">
               <button id="btn_single_compare_phone" type="button" class="btn btn-sm btn-primary btn-soft hidden gap-1.5"
-                      onclick="compareCurrentWithPhone()">
+                onclick="compareCurrentWithPhone()">
                 <span data-icon="columns"></span>
-                <span data-i18n="single.compare_phone">Сравнить с телефоном</span>
+                <span data-i18n="single.compare_phone"></span>
               </button>
-              <button id="btn_single_add_compare" type="button" class="btn btn-sm btn-ghost border border-base-content/20 hidden"
-                      onclick="addCurrentToCompare()" data-i18n="single.add_compare">
-                + В сравнение
+              <button id="btn_single_add_compare" type="button"
+                class="btn btn-sm btn-ghost border border-base-content/20 hidden" onclick="addCurrentToCompare()"
+                data-i18n="single.add_compare">
               </button>
               <button type="button" class="fs-only btn btn-sm btn-primary btn-soft gap-1.5"
-                      onclick="toggleExpandedViewer(false)" title="Esc / F">
+                onclick="toggleExpandedViewer(false)" title="Esc / F">
                 <span data-icon="minimize"></span>
-                <span data-i18n="dock.collapse">К настройкам</span>
+                <span data-i18n="dock.collapse"></span>
               </button>
             </div>
           </div>
 
-          <div id="single_canvas" class="flex-1 min-h-0 relative overflow-hidden pan-surface flex items-center justify-center">
-            <div id="single_empty" class="text-center text-base-content/80 p-6 border border-dashed border-base-content/20 rounded-box max-w-md bg-base-100/40">
-              <div class="text-base font-semibold text-base-content" data-i18n="single.empty_title">Нет результата</div>
-              <div class="text-sm text-base-content/75 mt-1.5 leading-relaxed" data-i18n="single.empty_desc">
-                Выберите бёрст и нажмите «Прогнать». Колесо мыши приближает к курсору, перетаскивание двигает кадр.
-              </div>
+          <div id="single_canvas"
+            class="flex-1 min-h-0 relative overflow-hidden pan-surface flex items-center justify-center">
+            <div id="single_empty"
+              class="text-center text-base-content/80 p-6 border border-dashed border-base-content/20 rounded-box max-w-md bg-base-100/40">
+              <div class="text-base font-semibold text-base-content" data-i18n="single.empty_title"></div>
+              <div class="text-sm text-base-content/75 mt-1.5 leading-relaxed" data-i18n="single.empty_desc"></div>
             </div>
-            <img id="single_img" class="hidden max-w-none max-h-none pointer-events-none select-none origin-top-left will-change-transform" alt="Result">
+            <img id="single_img"
+              class="hidden max-w-none max-h-none pointer-events-none select-none origin-top-left will-change-transform"
+              alt="Result">
+            <canvas id="single_hist_canvas"
+              class="hist-hud absolute bottom-3 left-3 w-40 h-14 rounded-lg pointer-events-none z-20 shadow-xl border border-white/10 hidden"></canvas>
           </div>
         </div>
 
         <!-- VIEW 2: COMPARE MODULE -->
         <div id="view_compare" class="absolute inset-0 flex flex-col min-h-0 hidden">
-          <div class="h-11 shrink-0 px-3 bg-base-100/95 border-b border-base-content/15 flex items-center justify-between gap-3">
+          <div
+            class="h-11 shrink-0 px-3 bg-base-100/95 border-b border-base-content/15 flex items-center justify-between gap-3">
             <div class="flex items-center gap-1.5 shrink-0">
               <div class="join">
-                <button id="cmp_mode_grid" type="button" class="btn btn-sm join-item btn-primary" onclick="setCompareMode('grid')" data-i18n="cmp.mode_grid">Сетка</button>
-                <button id="cmp_mode_wipe" type="button" class="btn btn-sm join-item btn-ghost border border-base-content/20" onclick="setCompareMode('wipe')" data-i18n="cmp.mode_wipe">Шторка (2)</button>
+                <button id="cmp_mode_grid" type="button" class="btn btn-sm join-item btn-primary"
+                  onclick="setCompareMode('grid')" data-i18n="cmp.mode_grid"></button>
+                <button id="cmp_mode_wipe" type="button"
+                  class="btn btn-sm join-item btn-ghost border border-base-content/20" onclick="setCompareMode('wipe')"
+                  data-i18n="cmp.mode_wipe"></button>
               </div>
               <div class="h-5 w-px bg-base-content/15 mx-0.5"></div>
-              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20" onclick="compareZoomFit()" data-i18n="single.fit">Вписать</button>
-              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20" onclick="compareZoomActual(1)">100%</button>
-              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20" onclick="compareZoomActual(2)">200%</button>
+              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20"
+                onclick="compareZoomFit()" data-i18n="single.fit"></button>
+              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20"
+                onclick="compareZoomActual(1)">100%</button>
+              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20"
+                onclick="compareZoomActual(2)">200%</button>
               <span id="compare_zoom_lbl" class="studio-mono text-sm text-base-content/80 ml-1">Fit</span>
+              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20 gap-1.5 ml-1"
+                onclick="takeCompareSnapshot()" data-i18n-title="snap.compare_tip">
+                <span data-icon="camera"></span>
+                <span data-i18n="snap.btn"></span>
+              </button>
             </div>
 
             <div class="fs-only fs-cam-slot items-center gap-2 min-w-0 truncate text-sm text-base-content/85"></div>
 
             <div class="flex items-center gap-1.5 shrink-0">
-              <button id="btn_cmp_add_phone" type="button" class="btn btn-sm btn-primary btn-soft" onclick="addPairedJpgToCompare()" data-i18n="cmp.add_phone">
-                + Парный JPG
-              </button>
-              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20" onclick="document.getElementById('compare_upload_input').click()" data-i18n="cmp.add_file">
-                + Файл JPG
-              </button>
-              <input id="compare_upload_input" type="file" accept="image/*" multiple class="hidden" onchange="onCompareManualFiles(this.files); this.value='';">
-              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20 hover:text-error" onclick="clearCompareSlots()" data-i18n="cmp.clear">Очистить</button>
+              <button id="btn_cmp_add_phone" type="button" class="btn btn-sm btn-primary btn-soft"
+                onclick="addPairedJpgToCompare()" data-i18n="cmp.add_phone"></button>
+              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20"
+                onclick="document.getElementById('compare_upload_input').click()" data-i18n="cmp.add_file"></button>
+              <input id="compare_upload_input" type="file" accept="image/*" multiple class="hidden"
+                onchange="onCompareManualFiles(this.files); this.value='';">
+              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20 hover:text-error"
+                onclick="clearCompareSlots()" data-i18n="cmp.clear"></button>
               <button type="button" class="fs-only btn btn-sm btn-primary btn-soft gap-1.5"
-                      onclick="toggleExpandedViewer(false)" title="Esc / F">
+                onclick="toggleExpandedViewer(false)" title="Esc / F">
                 <span data-icon="minimize"></span>
-                <span data-i18n="dock.collapse">К настройкам</span>
+                <span data-i18n="dock.collapse"></span>
               </button>
             </div>
           </div>
@@ -283,94 +351,108 @@
 
         <!-- VIEW 3: SWEEP GALLERY -->
         <div id="view_sweep" class="absolute inset-0 flex flex-col min-h-0 hidden">
-          <div class="h-11 shrink-0 px-3 bg-base-100/95 border-b border-base-content/15 flex items-center justify-between gap-3">
-            <span id="sweep_summary_lbl" class="text-sm font-medium text-base-content/90 truncate shrink-0" data-i18n="sweep_view.idle">Автотест не запускался</span>
+          <div
+            class="h-11 shrink-0 px-3 bg-base-100/95 border-b border-base-content/15 flex items-center justify-between gap-3">
+            <span id="sweep_summary_lbl" class="text-sm font-medium text-base-content/90 truncate shrink-0"
+              data-i18n="sweep_view.idle"></span>
 
             <div class="fs-only fs-cam-slot items-center gap-2 min-w-0 truncate text-sm text-base-content/85"></div>
 
             <div class="flex items-center gap-1.5 shrink-0">
-              <button id="btn_sweep_copy" type="button" class="btn btn-sm btn-ghost border border-base-content/20 hidden gap-1.5" onclick="copySweepPath()">
+              <button id="btn_sweep_copy" type="button"
+                class="btn btn-sm btn-ghost border border-base-content/20 hidden gap-1.5" onclick="copySweepPath()">
                 <span data-icon="copy"></span>
-                <span data-i18n="dock.btn_path">Путь</span>
+                <span class="hidden xl:inline" data-i18n="dock.btn_path"></span>
               </button>
-              <button id="btn_sweep_open" type="button" class="btn btn-sm btn-ghost border border-base-content/20 hidden gap-1.5" onclick="openSweepFolder()">
+              <button id="btn_sweep_open" type="button"
+                class="btn btn-sm btn-ghost border border-base-content/20 hidden gap-1.5" onclick="openSweepFolder()">
                 <span data-icon="folderOpen"></span>
-                <span data-i18n="dock.btn_folder">Папка</span>
+                <span class="hidden xl:inline" data-i18n="dock.btn_folder"></span>
               </button>
               <label id="lbl_sweep_inc_phone" class="hidden items-center gap-1.5 text-sm cursor-pointer px-1.5">
                 <input id="chk_sweep_inc_phone" type="checkbox" class="checkbox checkbox-sm checkbox-primary" checked>
-                <span data-i18n="sweep_view.inc_phone">+ Телефон</span>
+                <span data-i18n="sweep_view.inc_phone"></span>
               </label>
-              <button id="btn_sweep_compare" type="button" class="btn btn-sm btn-primary hidden gap-1.5" onclick="compareSelectedSweep()">
+              <button id="btn_sweep_compare" type="button" class="btn btn-sm btn-primary hidden gap-1.5"
+                onclick="compareSelectedSweep()">
                 <span data-icon="columns"></span>
                 <span id="btn_sweep_compare_lbl"></span>
               </button>
               <button type="button" class="fs-only btn btn-sm btn-primary btn-soft gap-1.5"
-                      onclick="toggleExpandedViewer(false)" title="Esc / F">
+                onclick="toggleExpandedViewer(false)" title="Esc / F">
                 <span data-icon="minimize"></span>
-                <span data-i18n="dock.collapse">К настройкам</span>
+                <span data-i18n="dock.collapse"></span>
               </button>
             </div>
           </div>
 
           <div id="sweep_gallery" class="flex-1 min-h-0 overflow-y-auto p-3 select-text">
-            <div class="h-full flex items-center justify-center text-base-content/75 text-sm text-center px-4" data-i18n="sweep_view.empty">
-              Выберите любую настройку иконкой колбы и запустите автотест.
-            </div>
+            <div class="h-full flex items-center justify-center text-base-content/75 text-sm text-center px-4"
+              data-i18n="sweep_view.empty"></div>
           </div>
         </div>
 
         <!-- VIEW 4: SESSION RUN HISTORY -->
         <div id="view_history" class="absolute inset-0 flex flex-col min-h-0 hidden">
-          <div class="h-11 shrink-0 px-3 bg-base-100/95 border-b border-base-content/15 flex items-center justify-between gap-3">
-            <span class="text-sm font-medium text-base-content/90 truncate shrink-0" data-i18n="hist.header">История прогонов сессии (до 25)</span>
+          <div
+            class="h-11 shrink-0 px-3 bg-base-100/95 border-b border-base-content/15 flex items-center justify-between gap-3">
+            <span class="text-sm font-medium text-base-content/90 truncate shrink-0" data-i18n="hist.header"></span>
 
             <div class="fs-only fs-cam-slot items-center gap-2 min-w-0 truncate text-sm text-base-content/85"></div>
 
             <div class="flex items-center gap-1.5 shrink-0">
               <button type="button" class="btn btn-sm btn-primary gap-1.5" onclick="compareSelectedHistory()">
                 <span data-icon="columns"></span>
-                <span data-i18n="hist.compare_sel">Сравнить выбранные</span>
+                <span data-i18n="hist.compare_sel"></span>
               </button>
-              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20 hover:text-error" onclick="clearSessionHistory()" data-i18n="hist.clear">Очистить</button>
+              <button type="button" class="btn btn-sm btn-ghost border border-base-content/20 hover:text-error"
+                onclick="clearSessionHistory()" data-i18n="hist.clear"></button>
               <button type="button" class="fs-only btn btn-sm btn-primary btn-soft gap-1.5"
-                      onclick="toggleExpandedViewer(false)" title="Esc / F">
+                onclick="toggleExpandedViewer(false)" title="Esc / F">
                 <span data-icon="minimize"></span>
-                <span data-i18n="dock.collapse">К настройкам</span>
+                <span data-i18n="dock.collapse"></span>
               </button>
             </div>
           </div>
           <div id="history_list" class="flex-1 min-h-0 overflow-y-auto p-3 select-text">
-            <div class="h-full flex items-center justify-center text-base-content/75 text-sm text-center px-4" data-i18n="hist.empty">
-              Здесь сохраняются снимки успешных прогонов текущей сессии.
-            </div>
+            <div class="h-full flex items-center justify-center text-base-content/75 text-sm text-center px-4"
+              data-i18n="hist.empty"></div>
           </div>
         </div>
 
       </div>
 
       <!-- DRAG RESIZER FOR INSPECTOR -->
-      <div id="inspector_resizer" class="h-1.5 shrink-0 bg-base-200 hover:bg-primary/60 border-y border-base-content/15 cursor-row-resize transition-colors"></div>
+      <div id="inspector_resizer"
+        class="h-1.5 shrink-0 bg-base-200 hover:bg-primary/60 border-y border-base-content/15 cursor-row-resize transition-colors">
+      </div>
 
       <!-- FIXED-HEIGHT BOTTOM INSPECTOR (EXIF is default primary tab) -->
       <div id="inspector_panel" class="shrink-0 bg-base-200 flex flex-col" style="height: 220px;">
-        <div class="h-10 shrink-0 px-3 bg-base-100 border-b border-base-content/15 flex items-center justify-between gap-2">
+        <div
+          class="h-10 shrink-0 px-3 bg-base-100 border-b border-base-content/15 flex items-center justify-between gap-2">
           <div role="tablist" class="tabs tabs-box tabs-sm bg-base-200 p-0.5">
-            <button id="itab_exif" type="button" role="tab" class="tab tab-active text-sm" onclick="setInspectorTab('exif')" data-i18n="insp.exif">EXIF</button>
-            <button id="itab_log" type="button" role="tab" class="tab text-sm" onclick="setInspectorTab('log')" data-i18n="insp.log">Журнал</button>
-            <button id="itab_cmd" type="button" role="tab" class="tab text-sm" onclick="setInspectorTab('cmd')" data-i18n="insp.cmd">CLI</button>
+            <button id="itab_exif" type="button" role="tab" class="tab tab-active text-sm"
+              onclick="setInspectorTab('exif')" data-i18n="insp.exif"></button>
+            <button id="itab_log" type="button" role="tab" class="tab text-sm" onclick="setInspectorTab('log')"
+              data-i18n="insp.log"></button>
+            <button id="itab_cmd" type="button" role="tab" class="tab text-sm" onclick="setInspectorTab('cmd')"
+              data-i18n="insp.cmd"></button>
           </div>
-          <button id="btn_insp_collapse" type="button" class="btn btn-sm btn-ghost px-2" onclick="toggleInspectorCollapse()">
+          <button id="btn_insp_collapse" type="button" class="btn btn-sm btn-ghost px-2"
+            onclick="toggleInspectorCollapse()">
             <span id="insp_collapse_icon" data-icon="chevronDown"></span>
           </button>
         </div>
 
         <div id="inspector_body" class="flex-1 min-h-0 overflow-hidden bg-base-300 select-text">
           <div id="insp_exif" class="h-full overflow-auto p-3">
-            <pre id="exif_box" class="studio-mono text-sm text-accent whitespace-pre-wrap break-all m-0" data-i18n="insp.exif_wait">EXIF появится после завершения прогона.</pre>
+            <pre id="exif_box" class="studio-mono text-sm text-accent whitespace-pre-wrap break-all m-0"
+              data-i18n="insp.exif_wait"></pre>
           </div>
           <div id="insp_log" class="h-full overflow-auto p-3 hidden">
-            <pre id="log" class="studio-mono text-sm text-base-content/90 whitespace-pre-wrap break-all m-0" data-i18n="insp.log_wait">Ожидание запуска…</pre>
+            <pre id="log" class="studio-mono text-sm text-base-content/90 whitespace-pre-wrap break-all m-0"
+              data-i18n="insp.log_wait"></pre>
           </div>
           <div id="insp_cmd" class="h-full overflow-auto p-3 hidden">
             <pre id="cmd" class="studio-mono text-sm text-success whitespace-pre-wrap break-all m-0">—</pre>
@@ -385,20 +467,20 @@
   <dialog id="modal_preset_save" class="modal">
     <div class="modal-box max-w-md bg-base-100 border border-base-content/20 p-5 space-y-4">
       <div class="flex items-center justify-between border-b border-base-content/15 pb-3">
-        <h3 class="font-semibold text-base" data-i18n="modal.preset_save_title">Сохранить пресет</h3>
+        <h3 class="font-semibold text-base" data-i18n="modal.preset_save_title"></h3>
         <form method="dialog"><button class="btn btn-sm btn-ghost px-2"><span data-icon="x"></span></button></form>
       </div>
       <div>
-        <label class="text-sm text-base-content/80 block mb-1.5" data-i18n="modal.preset_name_label">Название пресета:</label>
+        <label class="text-sm text-base-content/80 block mb-1.5" data-i18n="modal.preset_name_label"></label>
         <input id="preset_name" type="text" class="input input-sm w-full bg-base-200 border-base-content/20 text-sm"
-               data-i18n-ph="modal.preset_name_ph" placeholder="Введите имя пресета…"
-               onkeydown="if(event.key==='Enter') saveCurrentAsPreset()">
+          data-i18n-ph="modal.preset_name_ph" onkeydown="if(event.key==='Enter') saveCurrentAsPreset()">
       </div>
       <div class="modal-action pt-1">
-        <form method="dialog"><button class="btn btn-sm btn-ghost border border-base-content/20" data-i18n="modal.cancel">Отмена</button></form>
+        <form method="dialog"><button class="btn btn-sm btn-ghost border border-base-content/20"
+            data-i18n="modal.cancel"></button></form>
         <button type="button" class="btn btn-sm btn-primary gap-1.5" onclick="saveCurrentAsPreset()">
           <span data-icon="save"></span>
-          <span data-i18n="modal.preset_save_btn">Сохранить</span>
+          <span data-i18n="modal.preset_save_btn"></span>
         </button>
       </div>
     </div>
@@ -409,54 +491,58 @@
   <dialog id="modal_phone_backup" class="modal">
     <div class="modal-box max-w-lg bg-base-100 border border-base-content/20 p-5 space-y-4">
       <div class="flex items-center justify-between border-b border-base-content/15 pb-3">
-        <h3 class="font-semibold text-base" data-i18n="modal.phone_title">Бэкап настроек PhotonCamera (PCAM_BKP)</h3>
+        <h3 class="font-semibold text-base" data-i18n="modal.phone_title"></h3>
         <form method="dialog"><button class="btn btn-sm btn-ghost px-2"><span data-icon="x"></span></button></form>
       </div>
 
       <div class="rounded-box bg-base-200 border border-base-content/15 p-3.5 space-y-2.5">
-        <div class="text-sm font-semibold" data-i18n="modal.phone_import_hdr">Загрузить с телефона</div>
-        <p class="text-sm text-base-content/75" data-i18n="modal.phone_import_desc">
-          Импорт обновит только те разделы, которые присутствуют в файле PCAM_BKP_*.json.
-        </p>
+        <div class="text-sm font-semibold" data-i18n="modal.phone_import_hdr"></div>
+        <p class="text-sm text-base-content/75" data-i18n="modal.phone_import_desc"></p>
         <button type="button" class="btn btn-sm btn-ghost border border-base-content/20 gap-1.5"
-                onclick="document.getElementById('phone_import_file').click()">
+          onclick="document.getElementById('phone_import_file').click()">
           <span data-icon="upload"></span>
-          <span data-i18n="modal.phone_import_btn">Выбрать PCAM_BKP_*.json…</span>
+          <span data-i18n="modal.phone_import_btn"></span>
         </button>
-        <input type="file" id="phone_import_file" accept=".json,application/json" class="hidden" onchange="importPhoneBackup(this)">
+        <input type="file" id="phone_import_file" accept=".json,application/json" class="hidden"
+          onchange="importPhoneBackup(this)">
       </div>
 
       <div class="rounded-box bg-base-200 border border-base-content/15 p-3.5 space-y-2.5">
-        <div class="text-sm font-semibold" data-i18n="modal.phone_export_hdr">Выгрузить в телефон</div>
-        <p class="text-sm text-base-content/75" data-i18n="modal.phone_desc">Отметьте разделы для сохранения в JSON:</p>
+        <div class="text-sm font-semibold" data-i18n="modal.phone_export_hdr"></div>
+        <p class="text-sm text-base-content/75" data-i18n="modal.phone_desc"></p>
         <div class="space-y-2 text-sm">
           <label class="flex items-center gap-2.5 cursor-pointer">
-            <input type="checkbox" id="exp_sec_tunable" class="checkbox checkbox-sm checkbox-primary" checked onchange="onExportSectionChange()">
-            <span data-i18n="modal.sec_tunable">Настройки алгоритмов (tunable_settings)</span>
+            <input type="checkbox" id="exp_sec_tunable" class="checkbox checkbox-sm checkbox-primary" checked
+              onchange="onExportSectionChange()">
+            <span data-i18n="modal.sec_tunable"></span>
           </label>
           <label class="flex items-center gap-2.5 cursor-pointer">
-            <input type="checkbox" id="exp_sec_settings" class="checkbox checkbox-sm checkbox-primary" checked onchange="onExportSectionChange()">
-            <span data-i18n="modal.sec_settings">Основные ползунки камеры (main_preferences)</span>
+            <input type="checkbox" id="exp_sec_settings" class="checkbox checkbox-sm checkbox-primary" checked
+              onchange="onExportSectionChange()">
+            <span data-i18n="modal.sec_settings"></span>
           </label>
           <label class="flex items-center gap-2.5 cursor-pointer">
-            <input type="checkbox" id="exp_sec_per_lens" class="checkbox checkbox-sm checkbox-primary" onchange="onExportSectionChange()">
-            <span data-i18n="modal.sec_per_lens">Настройки по объективам (per_lens_settings)</span>
+            <input type="checkbox" id="exp_sec_per_lens" class="checkbox checkbox-sm checkbox-primary"
+              onchange="onExportSectionChange()">
+            <span data-i18n="modal.sec_per_lens"></span>
           </label>
           <label class="flex items-center gap-2.5 cursor-pointer">
-            <input type="checkbox" id="exp_sec_noise" class="checkbox checkbox-sm checkbox-primary" onchange="onExportSectionChange()">
-            <span data-i18n="modal.sec_noise">Профиль шума (adaptive_noise_model)</span>
+            <input type="checkbox" id="exp_sec_noise" class="checkbox checkbox-sm checkbox-primary"
+              onchange="onExportSectionChange()">
+            <span data-i18n="modal.sec_noise"></span>
           </label>
         </div>
         <div class="pt-1">
           <button type="button" class="btn btn-sm btn-primary gap-1.5" onclick="exportPhoneBackup()">
             <span data-icon="download"></span>
-            <span data-i18n="modal.phone_download">Скачать PCAM_BKP JSON</span>
+            <span data-i18n="modal.phone_download"></span>
           </button>
         </div>
       </div>
 
       <div class="modal-action pt-1">
-        <form method="dialog"><button class="btn btn-sm btn-ghost border border-base-content/20" data-i18n="modal.close">Закрыть</button></form>
+        <form method="dialog"><button class="btn btn-sm btn-ghost border border-base-content/20"
+            data-i18n="modal.close"></button></form>
       </div>
     </div>
     <form method="dialog" class="modal-backdrop"><button>close</button></form>
@@ -466,12 +552,13 @@
   <dialog id="modal_warnings" class="modal">
     <div class="modal-box max-w-xl bg-base-100 border border-warning/40 p-5 space-y-3">
       <div class="flex items-center justify-between border-b border-base-content/15 pb-3">
-        <h3 class="font-semibold text-base text-warning" data-i18n="modal.warn_title">Проверка совместимости с PhotonCamera</h3>
+        <h3 class="font-semibold text-base text-warning" data-i18n="modal.warn_title"></h3>
         <form method="dialog"><button class="btn btn-sm btn-ghost px-2"><span data-icon="x"></span></button></form>
       </div>
       <ul id="schema_warnings_list" class="list-disc pl-5 space-y-1.5 text-sm text-base-content/90 select-text"></ul>
       <div class="modal-action">
-        <form method="dialog"><button class="btn btn-sm btn-ghost border border-base-content/20" data-i18n="modal.close">Закрыть</button></form>
+        <form method="dialog"><button class="btn btn-sm btn-ghost border border-base-content/20"
+            data-i18n="modal.close"></button></form>
       </div>
     </div>
     <form method="dialog" class="modal-backdrop"><button>close</button></form>
@@ -486,7 +573,9 @@
   <script src="/static/presets.js"></script>
   <script src="/static/sweep.js"></script>
   <script src="/static/ui.js"></script>
+  <script src="/static/histogram.js"></script>
   <script src="/static/compare.js"></script>
   <script src="/static/runner.js"></script>
 </body>
+
 </html>

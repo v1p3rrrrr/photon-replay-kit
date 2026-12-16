@@ -176,24 +176,12 @@ function renderStandView(body) {
       <div class="divide-y divide-base-content/10">${sliderRows}</div>
     </section>
 
-    <!-- CLI Pipeline & Noise Model Panel -->
+    <!-- Frame & Output Options (Photo Parameters) -->
     <section class="bg-base-100 border border-base-content/15 rounded-xl overflow-hidden">
       <div class="px-4 py-2.5 bg-base-200/75 border-b border-base-content/15">
-        <span class="text-sm font-semibold text-base-content/90">${esc(t('stand.pipeline_title'))}</span>
+        <span class="text-sm font-semibold text-base-content/90">${esc(t('stand.pipeline_frame_title'))}</span>
       </div>
       <div class="divide-y divide-base-content/10">
-        <div class="px-4 py-3 flex items-center justify-between gap-4">
-          <div class="min-w-0 flex-1">
-            <div class="text-sm font-semibold">${esc(t('stand.motion_label'))}</div>
-            <div class="text-sm text-base-content/75">${esc(t('stand.motion_desc'))}</div>
-          </div>
-          <select class="select select-sm w-64 bg-base-200 border-base-content/20 text-sm" onchange="BASE.motion=this.value;saveState()">
-            <option value="halide" ${BASE.motion === 'halide' ? 'selected' : ''}>halide</option>
-            <option value="flownet" ${BASE.motion === 'flownet' ? 'selected' : ''}>flownet</option>
-            <option value="off" ${BASE.motion === 'off' ? 'selected' : ''}>off</option>
-          </select>
-        </div>
-
         <div class="px-4 py-3 flex items-center justify-between gap-4">
           <div class="min-w-0 flex-1">
             <div class="text-sm font-semibold">${esc(t('stand.cfa_label'))}</div>
@@ -258,22 +246,13 @@ function renderStandView(body) {
           <input type="checkbox" class="toggle toggle-sm toggle-primary" ${BASE.gainmap ? 'checked' : ''}
                  onchange="BASE.gainmap=this.checked;saveState()">
         </div>
-
-        <div class="px-4 py-3 flex items-center justify-between gap-4">
-          <div class="min-w-0 flex-1">
-            <div class="text-sm font-semibold">${esc(t('stand.keep_work'))}</div>
-            <div class="text-sm text-base-content/75">${esc(t('stand.keep_work_desc'))}</div>
-          </div>
-          <input type="checkbox" class="toggle toggle-sm toggle-primary" ${BASE.keep_intermediate ? 'checked' : ''}
-                 onchange="BASE.keep_intermediate=this.checked;saveState()">
-        </div>
       </div>
     </section>
 
-    <!-- Output, Build & Extra Tunables Panel -->
+    <!-- Technical Workbench Settings (Paths, Step Timeout, Temporary files, Tunables text) -->
     <section class="bg-base-100 border border-base-content/15 rounded-xl overflow-hidden">
       <div class="px-4 py-2.5 bg-base-200/75 border-b border-base-content/15">
-        <span class="text-sm font-semibold text-base-content/90">${esc(t('stand.paths_title'))}</span>
+        <span class="text-sm font-semibold text-base-content/90">${esc(t('stand.tech_title'))}</span>
       </div>
       <div class="divide-y divide-base-content/10">
         <div class="px-4 py-3 flex items-center justify-between gap-4">
@@ -296,6 +275,25 @@ function renderStandView(body) {
           </div>
         </div>
 
+        <div class="px-4 py-3 flex items-center justify-between gap-4">
+          <div class="min-w-0 flex-1">
+            <div class="text-sm font-semibold">${esc(t('stand.step_timeout_label'))}</div>
+            <div class="text-sm text-base-content/75">${esc(t('stand.step_timeout_desc'))}</div>
+          </div>
+          <input type="number" class="input input-sm w-32 text-right studio-mono bg-base-200 border-base-content/20 text-sm"
+                 min="0" max="600" step="5" value="${BASE.step_timeout ?? 90}"
+                 oninput="BASE.step_timeout=Math.max(0, Number(this.value)||0);saveState()">
+        </div>
+
+        <div class="px-4 py-3 flex items-center justify-between gap-4">
+          <div class="min-w-0 flex-1">
+            <div class="text-sm font-semibold">${esc(t('stand.keep_work'))}</div>
+            <div class="text-sm text-base-content/75">${esc(t('stand.keep_work_desc'))}</div>
+          </div>
+          <input type="checkbox" class="toggle toggle-sm toggle-primary" ${BASE.keep_intermediate ? 'checked' : ''}
+                 onchange="BASE.keep_intermediate=this.checked;saveState()">
+        </div>
+
         <div class="px-4 py-3 space-y-2">
           <div>
             <div class="text-sm font-semibold">${esc(t('stand.extra_tunables'))}</div>
@@ -311,13 +309,28 @@ function renderStandView(body) {
 
 function renderPropertyGroupsView(body, pageTitle, items, emptyMessage, includeCategoryInGroup) {
   if (!items.length) {
-    const emptyTxt = (!SCHEMA.fields || !SCHEMA.fields.length) ? t('tun.empty_schema') : emptyMessage;
+    const isMissingSchema = !SCHEMA.fields || !SCHEMA.fields.length;
+    if (isMissingSchema) {
+      body.innerHTML = `
+        <div class="max-w-xl mx-auto p-8 border border-dashed border-base-content/25 rounded-2xl bg-base-100/70 text-center space-y-3 mt-6">
+          <div class="text-base font-semibold text-base-content">${esc(t('top.schema_missing_title'))}</div>
+          <p class="text-sm text-base-content/75 leading-relaxed">${esc(t('top.schema_missing_desc'))}</p>
+          <div class="pt-2">
+            <button type="button" class="btn btn-sm btn-primary gap-1.5" onclick="refreshSchema()">
+              ${icon('refresh', 'w-4 h-4')}
+              <span>${esc(t('top.schema_load_now'))}</span>
+            </button>
+          </div>
+        </div>`;
+      return;
+    }
+
     body.innerHTML = `
       <div class="flex items-center justify-between">
         <h1 class="text-lg font-semibold text-base-content">${esc(pageTitle)}</h1>
       </div>
       <div class="p-10 text-center text-sm text-base-content/75 border border-dashed border-base-content/20 rounded-xl bg-base-100/50">
-        ${esc(emptyTxt)}
+        ${esc(emptyMessage)}
       </div>`;
     return;
   }

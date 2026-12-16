@@ -217,6 +217,42 @@ const I18N_DICT = {
     'toast.hist_need2': 'Сделайте минимум 2 прогона или добавьте парный JPG в сравнении',
     'toast.no_result': 'Нет результата для добавления в сравнение',
     'toast.drop_manual_hint': 'Перетащите JPG с телефона в окно сравнения или нажмите «+ Файл JPG»',
+
+    'top.stop': 'Стоп',
+    'top.stopping': 'Остановка…',
+    'top.schema_missing_title': 'Схема настроек PhotonCamera ещё не загружена',
+    'top.schema_missing_desc': 'Нажмите кнопку ниже, чтобы прочитать актуальные настройки из исходников PhotonCamera (локально или с GitHub).',
+    'top.schema_load_now': 'Загрузить схему сейчас',
+    'top.schema_toast_ok': 'Схема обновлена: {sha} · {n} параметров ({src})',
+    'top.schema_toast_err': 'Не удалось обновить схему: {err}',
+
+    'stand.pipeline_frame_title': 'Параметры кадра и экспорта',
+    'stand.tech_title': 'Технические настройки стенда',
+    'stand.step_timeout_label': 'Таймаут шага (--step-timeout, сек)',
+    'stand.step_timeout_desc': 'Максимум ожидания одного запуска esd4d_burst или post_replay (0 = без лимита)',
+
+    'sweep.from': 'От (min)',
+    'sweep.to': 'До (max)',
+    'sweep.count': 'Кол-во',
+    'sweep.preset_full': 'Весь диапазон',
+    'sweep.preset_around': '±25% от тек.',
+    'sweep.values_label': 'Значения (через запятую — можно редактировать вручную)',
+    'sweep_view.err_badge': 'Ошибка',
+    'sweep_view.timeout_badge': 'Таймаут',
+    'sweep_view.partial_ok': '{name} · готово {ok} из {total}',
+
+    'status.running_step': 'Шаг {step} · {sec} с',
+    'status.stopped': 'Остановлено',
+    'toast.stopped': 'Выполнение остановлено',
+    'sys.hw_warn_tip': 'Зафиксирован сбой или таймаут GPU-бинарника — проверьте загрузку VRAM / RAM и журнал',
+
+    'snap.btn': 'Снимок',
+    'snap.single_tip': 'Сохранить текущий вид в точный sRGB PNG (без искажения цветов монитором/HDR)',
+    'snap.compare_tip': 'Сохранить коллаж сравнения в точный sRGB PNG (без искажения цветов)',
+    'toast.snap_saved': 'Снимок сохранён: {name}',
+
+    'dock.histogram': 'Гистограмма',
+    'dock.histogram_tip': 'Включить/выключить RGB-гистограмму (клавиша H)',
   },
   en: {
     'app.title': 'Photon Replay',
@@ -436,6 +472,42 @@ const I18N_DICT = {
     'toast.hist_need2': 'Complete at least 2 runs or add a paired JPG in Compare',
     'toast.no_result': 'No result available to compare',
     'toast.drop_manual_hint': 'Drop a phone JPG into Compare or click "+ File JPG"',
+
+    'top.stop': 'Stop',
+    'top.stopping': 'Stopping…',
+    'top.schema_missing_title': 'PhotonCamera settings schema is not loaded yet',
+    'top.schema_missing_desc': 'Click below to discover settings from PhotonCamera sources (local repo or GitHub).',
+    'top.schema_load_now': 'Load schema now',
+    'top.schema_toast_ok': 'Schema updated: {sha} · {n} fields ({src})',
+    'top.schema_toast_err': 'Schema refresh failed: {err}',
+
+    'stand.pipeline_frame_title': 'Frame & Output Options',
+    'stand.tech_title': 'Workbench Runner Settings',
+    'stand.step_timeout_label': 'Step timeout (--step-timeout, sec)',
+    'stand.step_timeout_desc': 'Max wait time per esd4d_burst / post_replay call (0 = unlimited)',
+
+    'sweep.from': 'From (min)',
+    'sweep.to': 'To (max)',
+    'sweep.count': 'Count',
+    'sweep.preset_full': 'Full range',
+    'sweep.preset_around': '±25% around cur',
+    'sweep.values_label': 'Values (comma-separated, editable)',
+    'sweep_view.err_badge': 'Error',
+    'sweep_view.timeout_badge': 'Timeout',
+    'sweep_view.partial_ok': '{name} · ok {ok} / {total}',
+
+    'status.running_step': 'Step {step} · {sec} s',
+    'status.stopped': 'Stopped',
+    'toast.stopped': 'Run stopped by user',
+    'sys.hw_warn_tip': 'GPU binary failed or timed out — check VRAM / RAM load and Log',
+
+    'snap.btn': 'Snapshot',
+    'snap.single_tip': 'Save current view as accurate sRGB PNG (bypasses monitor gamut/HDR)',
+    'snap.compare_tip': 'Save comparison as accurate sRGB PNG (lossless color)',
+    'toast.snap_saved': 'Snapshot saved: {name}',
+
+    'dock.histogram': 'Histogram',
+    'dock.histogram_tip': 'Toggle RGB histogram overlay (hotkey H)',
   },
 };
 
